@@ -721,7 +721,26 @@ impl<'t, 'a, C: Recurring> Series<'t, 'a, C> {
     /// The iterator is practically infinite if a recurrence rule has no end.
     ///
     /// Time zones are provided by a function of their identifiers. Usually, these are the ones which
-    /// the [calendar defines](View::time_zones), but not every calendar defines those which it uses.
+    /// the [calendar defines](View::time_zones), but not every calendar defines those which it uses,
+    /// and some definitions are wrong. For example, it is a common mistake to omit the rules by which
+    /// daylight saving time recurs, so that it appears to have ended for good in some past year.
+    /// If this matters more to you than following the calendar exactly, then prefer the time zones of
+    /// another source, such as the `jiff` feature provides:
+    ///
+    /// ```
+    /// # #[cfg(feature = "jiff")] {
+    /// use std::{collections::HashMap, sync::Arc};
+    /// use calico::value::zone::{CustomTimeZone, TimeZone};
+    ///
+    /// fn find(id: &str, defined: &HashMap<String, Arc<CustomTimeZone>>) -> Option<Arc<dyn TimeZone>> {
+    ///     match jiff::tz::TimeZone::get(id) {
+    ///         Ok(zone) => Some(Arc::new(zone)),
+    ///         Err(_) => Some(defined.get(id)?.clone()),
+    ///     }
+    /// }
+    /// # assert!(find("Europe/Zurich", &HashMap::new()).is_some());
+    /// # }
+    /// ```
     ///
     /// # Interpretation
     ///
