@@ -1,0 +1,20 @@
+{
+  "@type": "Event",
+  "uid": "example",
+  "updated": "2020-01-02T18:23:04Z",
+  "version": "2.0",
+  "title": "Flight XY51 to Tokyo",
+  "start": "2020-04-01T09:00:00",
+  "timeZone": "Europe/Berlin",
+  "endTimeZone": "Asia/Tokyo",
+  "duration": "PT10H30M",
+  "mainLocationId": "1",
+  "locations": {
+    "1": {
+      "name": "Frankfurt Airport (FRA)"
+    },
+    "2": {
+      "name": "Narita International Airport (NRT)"
+    }
+  }
+}

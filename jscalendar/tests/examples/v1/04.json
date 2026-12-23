@@ -1,0 +1,15 @@
+{
+  "@type": "Event",
+  "uid": "example",
+  "updated": "2020-01-02T18:23:04Z",
+  "title": "April Fool's Day",
+  "showWithoutTime": true,
+  "start": "1900-04-01T00:00:00",
+  "duration": "P1D",
+  "recurrenceRules": [
+    {
+      "@type": "RecurrenceRule",
+      "frequency": "yearly"
+    }
+  ]
+}

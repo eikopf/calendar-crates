@@ -17,7 +17,7 @@ A parser, printer, and data model for iCalendar (RFC 5545), including RFC 7986, 
 
 ### `jscalendar`
 
-A parser-agnostic implementation of JSCalendar (RFC 8984) with optional serde_json support.
+A data model for JSCalendar 2.0 and 1.0 (RFC 8984), built on `serde_json`. Like `calico`, it only interprets values when they are read, and never discards data that it does not understand.
 
 ## Development
 
