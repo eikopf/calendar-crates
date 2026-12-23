@@ -137,5 +137,6 @@ Typed access is provided for the components and properties of
 - [RFC 9074](https://www.rfc-editor.org/rfc/rfc9074) (alarm extensions).
 
 [RFC 6868](https://www.rfc-editor.org/rfc/rfc6868) (parameter value encoding) is supported
-throughout. Data from other extensions is preserved, and can be accessed by defining the relevant
+throughout, as are the calendar systems of recurrence rules from
+[RFC 7529](https://www.rfc-editor.org/rfc/rfc7529). Data from other extensions is preserved, and can be accessed by defining the relevant
 properties.

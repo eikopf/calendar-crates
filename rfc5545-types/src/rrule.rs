@@ -9,7 +9,7 @@ use calendar_types::{
     time::{IsoWeek, Month, Weekday},
 };
 
-use crate::time::DateTimeOrDate;
+use crate::{string::Name, time::DateTimeOrDate};
 
 // TODO: implement another mixed representation set module for
 // year_day_num
@@ -29,6 +29,8 @@ pub struct RRule {
     pub termination: Option<Termination>,
     /// The WKST part.
     pub week_start: Option<Weekday>,
+    /// The RSCALE and SKIP parts, which can only occur together.
+    pub rscale: Option<RScale>,
 }
 
 /// The termination condition for a recurrence rule: either a count or an until date.
@@ -648,49 +650,112 @@ impl Hour {
     }
 }
 
-/// A bitset of values from 1 through 12. The most significant bit is always set
-/// to guarantee that the entire set is never zero.
+/// A month in some calendar system (RFC 7529 §4.2).
 ///
-/// ```text
-///  1          12
-///  |          |   
-/// 0xxxxxxxxxxxx001 (0-15)
-/// |              |
-/// lsb           msb
-/// ```
+/// Regular months are numbered from 1. A leap month has the number of the regular month that it
+/// follows, e.g. `5L` is the leap month between the 5th and 6th regular months.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MonthNum {
+    number: NonZero<u8>,
+    is_leap: bool,
+}
+
+impl MonthNum {
+    /// The largest number of regular months in any calendar system.
+    const MAX: u8 = 13;
+
+    /// Creates a regular month, provided that `number` is from 1 through 13.
+    pub const fn regular(number: u8) -> Option<Self> {
+        Self::new(number, false)
+    }
+
+    /// Creates the leap month following a regular month, provided that `number` is from 1
+    /// through 13.
+    pub const fn leap(number: u8) -> Option<Self> {
+        Self::new(number, true)
+    }
+
+    const fn new(number: u8, is_leap: bool) -> Option<Self> {
+        match NonZero::new(number) {
+            Some(number) if number.get() <= Self::MAX => Some(Self { number, is_leap }),
+            _ => None,
+        }
+    }
+
+    /// Returns the number of this month, or of the preceding regular month if this is a leap month.
+    pub const fn number(self) -> NonZero<u8> {
+        self.number
+    }
+
+    /// Returns `true` iff this is a leap month.
+    pub const fn is_leap(self) -> bool {
+        self.is_leap
+    }
+
+    /// Returns the corresponding Gregorian month, if there is one.
+    pub const fn to_gregorian(self) -> Option<Month> {
+        match Month::new(self.number.get()) {
+            Ok(month) if !self.is_leap => Some(month),
+            _ => None,
+        }
+    }
+
+    const fn mask(self) -> u32 {
+        let offset = if self.is_leap { 16 } else { 0 };
+        1 << (self.number.get() + offset)
+    }
+}
+
+impl From<Month> for MonthNum {
+    fn from(month: Month) -> Self {
+        Self {
+            number: month.number(),
+            is_leap: false,
+        }
+    }
+}
+
+impl std::fmt::Display for MonthNum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let suffix = if self.is_leap { "L" } else { "" };
+        write!(f, "{}{suffix}", self.number)
+    }
+}
+
+/// A set of [`MonthNum`] values.
+//
+// Bits 1 through 13 are the regular months, and bits 17 through 29 are the leap months. The most
+// significant bit is always set, to guarantee that the entire set is nonzero.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MonthSet(NonZero<u16>);
+pub struct MonthSet(NonZero<u32>);
 
 impl Debug for MonthSet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut set = BTreeSet::new();
-
-        for month in Month::iter() {
-            if self.get(month) {
-                set.insert(month);
-            }
-        }
-
-        write!(f, "{set:#?}")
+        f.debug_set().entries(self.iter()).finish()
     }
 }
 
 impl MonthSet {
-    pub(crate) const EMPTY: Self = Self(NonZero::new(1 << 15).unwrap());
+    pub(crate) const EMPTY: Self = Self(NonZero::new(1 << 31).unwrap());
 
-    /// Returns `true` if `index` is in this set.
-    pub const fn get(&self, index: Month) -> bool {
-        let mask = 1 << index.number().get();
-        (self.0.get() & mask) != 0
+    /// Returns `true` if `month` is in this set.
+    pub const fn get(&self, month: MonthNum) -> bool {
+        self.0.get() & month.mask() != 0
     }
 
-    /// Inserts `index` into this set.
-    pub const fn set(&mut self, index: Month) {
-        let mask = 1 << index.number().get();
-        let updated = self.0.get() | mask;
-
+    /// Inserts `month` into this set.
+    pub const fn set(&mut self, month: MonthNum) {
         // SAFETY: bitwise OR cannot reduce the number of set bits
-        *self = Self(unsafe { NonZero::new_unchecked(updated) })
+        *self = Self(unsafe { NonZero::new_unchecked(self.0.get() | month.mask()) })
+    }
+
+    /// Iterates over the months in the order that they occur in a year.
+    pub fn iter(&self) -> impl Iterator<Item = MonthNum> + use<> {
+        let set = *self;
+        (1..=MonthNum::MAX)
+            .flat_map(|number| [MonthNum::regular(number), MonthNum::leap(number)])
+            .flatten()
+            .filter(move |&month| set.get(month))
     }
 }
 
@@ -698,6 +763,41 @@ impl Default for MonthSet {
     fn default() -> Self {
         Self::EMPTY
     }
+}
+
+/// The calendar system in which a recurrence rule is evaluated (RFC 7529).
+///
+/// Note that the other parts of a rule are limited to values which are possible in the Gregorian
+/// calendar, except for months. For example, the 380th day of a year cannot be represented, although
+/// it exists in some calendar systems.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RScale {
+    /// The name of the calendar system, which should be registered in the CLDR. Names are not case
+    /// sensitive.
+    pub calendar: Box<Name>,
+    /// The treatment of dates which do not exist.
+    pub skip: Skip,
+}
+
+impl RScale {
+    /// Returns `true` iff this is the calendar system used when none is given.
+    pub fn is_gregorian(&self) -> bool {
+        self.calendar.as_str().eq_ignore_ascii_case("GREGORIAN")
+    }
+}
+
+/// The treatment of dates which are generated by a recurrence rule but do not exist, such as
+/// February 30th (RFC 7529 §4.1).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, strum::EnumString, strum::Display)]
+#[strum(ascii_case_insensitive, serialize_all = "UPPERCASE")]
+pub enum Skip {
+    /// The date is ignored.
+    #[default]
+    Omit,
+    /// The previous date which exists is used instead.
+    Backward,
+    /// The next date which exists is used instead.
+    Forward,
 }
 
 /// A bitset of values from -31 through -1 and from 1 through 31. The most
@@ -1106,7 +1206,7 @@ mod tests {
     fn month_set_empty() {
         let empty = MonthSet::default();
         let bitstring = format!("{:b}", empty.0);
-        assert_eq!(bitstring.len(), 16);
+        assert_eq!(bitstring.len(), 32);
 
         let mut chars = bitstring.chars();
         assert_eq!(chars.next(), Some('1'));
@@ -1120,10 +1220,10 @@ mod tests {
     fn month_set_bit_twiddling() {
         let mut month_set = MonthSet::default();
 
-        let i1 = Month::Jan;
-        let i2 = Month::Apr;
-        let i3 = Month::Aug;
-        let i4 = Month::Sep;
+                let i1 = MonthNum::from(Month::Jan);
+        let i2 = MonthNum::regular(13).unwrap();
+        let i3 = MonthNum::leap(1).unwrap();
+        let i4 = MonthNum::leap(13).unwrap();
 
         for i in [i1, i2, i3, i4] {
             assert!(!month_set.get(i));
