@@ -1,3 +1,7 @@
+//! **This crate is deprecated.** Types which are shared with other calendar formats have moved to
+//! [`calendar-types`](https://docs.rs/calendar-types), and those which are specific to iCalendar have
+//! moved to [`calico`](https://docs.rs/calico).
+//!
 //! iCalendar (RFC 5545) data model types.
 //!
 //! This crate provides the type-level representation of iCalendar components,

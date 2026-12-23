@@ -1,12 +1,16 @@
 [package]
 name = "rfc5545-types"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 repository.workspace = true
 license.workspace = true
-description = "iCalendar (RFC 5545) recurrence rule and component types"
+description = "Deprecated: these types have moved to `calendar-types` and `calico`"
 keywords = ["calendar", "icalendar", "rfc5545", "rrule"]
 categories = ["date-and-time"]
+readme = "README.md"
+
+[badges]
+maintenance = { status = "deprecated" }
 
 [dependencies]
 calendar-types = { version = "0.1.0", path = "../calendar-types" }
