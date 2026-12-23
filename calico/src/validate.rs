@@ -291,8 +291,7 @@ impl Document<'_> {
     /// The following are not checked:
     ///
     /// - the requirements of particular scheduling methods (RFC 5546);
-    /// - the content of recurrence sets and time zone definitions, including whether `DTSTART` matches
-    ///   the recurrence rule;
+    /// - whether time zone definitions are consistent;
     /// - recommendations which concern judgement or the behaviour of software, such as when to use
     ///   floating times, or how to generate a `UID`; and
     /// - properties, parameters, and components which `calico` does not define.
@@ -980,6 +979,49 @@ impl Validator {
         }
     }
 
+    /// Checks that the start is an occurrence of the recurrence rule. Otherwise, the recurrence set is
+    /// undefined (RFC 5545 §3.8.5.3).
+    fn recurrence_start(
+        &mut self,
+        component: &Component<'_>,
+        start: Option<Reading<'_, '_, DateTimeOrDate>>,
+    ) {
+        let Some(start) = start else {
+            return;
+        };
+        for property in component
+            .properties
+            .iter()
+            .filter(|p| p.is_named(RRule::NAME))
+        {
+            let Ok(mut rule) = property.read_as::<<RRule as PropertyKind>::Codec>() else {
+                continue;
+            };
+            // The end is irrelevant to the first occurrence, and may be relative to a time zone.
+            rule.termination = None;
+            let first = match start.value {
+                DateTimeOrDate::DateTime(start) => rule
+                    .matches(start)
+                    .map(|mut occurrences| occurrences.next().map(DateTimeOrDate::DateTime)),
+                DateTimeOrDate::Date(start) => rule
+                    .matching_dates(start)
+                    .map(|mut dates| dates.next().map(DateTimeOrDate::Date)),
+            };
+            let advice = match first {
+                Ok(Some(first)) if first == start.value => continue,
+                Ok(Some(_)) => "be an occurrence of the RRULE",
+                Ok(None) => "be an occurrence of the RRULE, which has none",
+                // Nothing can be said about rules which cannot be expanded.
+                Err(_) => continue,
+            };
+            let kind = ViolationKind::Inadvisable {
+                name: "DTSTART",
+                advice,
+            };
+            self.report(component, Some(property), kind);
+        }
+    }
+
     /// Checks the ends of any recurrence rules (RFC 5545 §3.3.10).
     fn recurrence_ends(
         &mut self,
@@ -987,10 +1029,12 @@ impl Validator {
         start: Option<Reading<'_, '_, DateTimeOrDate>>,
         is_observance: bool,
     ) {
+        self.recurrence_start(component, start);
         let Some(start) = start else {
             return;
         };
         let start = form_of(start.property, &start.value);
+
         let rules = component.properties.iter();
         for property in rules.filter(|p| p.is_named(RRule::NAME) || p.is_named("EXRULE")) {
             let Ok(rule) = property.read_as::<<RRule as PropertyKind>::Codec>() else {
