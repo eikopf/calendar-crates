@@ -22,7 +22,7 @@ Types specific to iCalendar (RFC 5545). These include
 
 ### `calico`
 
-A parser, printer, and data model for iCalendar. Supports RFC 5545, RFC 5546, and RFC 7986.
+A parser, printer, and data model for iCalendar (RFC 5545), including RFC 7986, RFC 9073, and RFC 9074. Strongly typed, but tolerant of real-world calendars, and never discards data that it does not understand.
 
 ### `jscalendar`
 

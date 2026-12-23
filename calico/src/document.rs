@@ -1,54 +1,15 @@
-//! A lossless iCalendar tree, with typed access layered on top.
-//!
-//! [`Document::parse`] splits a source into components and content lines without interpreting any
-//! values, so a value `calico` cannot understand never prevents the rest from being read, and is
-//! written back unchanged. Values are interpreted on demand through a [`View`]:
-//!
-//! ```
-//! use calico::tree::{Document, component::Event, param::TzId, property::{DtStamp, DtStart, Summary}};
-//!
-//! let document = Document::parse(
-//!     b"BEGIN:VEVENT\r\nDTSTAMP:whenever\r\nDTSTART;TZID=Europe/Zurich:20260101T090000\r\n\
-//!       SUMMARY:New\r\n  Year\r\nEND:VEVENT\r\n",
-//! )?;
-//! let event = document.components[0].view::<Event>().unwrap();
-//!
-//! assert_eq!(event.get::<Summary>()?.unwrap().value, "New Year");
-//! let start = event.get::<DtStart>()?.unwrap();
-//! assert_eq!(start.property.param::<TzId>().unwrap(), "Europe/Zurich");
-//! // Only the malformed property is affected.
-//! assert!(event.get::<DtStamp>().is_err());
-//! # Ok::<(), Box<dyn std::error::Error>>(())
-//! ```
-//!
-//! # Allocation
-//!
-//! Lines borrow from the source with their folds intact, and all scanning skips over folds in
-//! place. Text is copied only when it is read and actually contains a fold or an escape.
-//!
-//! # What is preserved
-//!
-//! Every property keeps its name, parameters, and value byte for byte, and its position relative
-//! to its siblings. Physical layout is not kept: output always uses CRLF and folds at 75 octets,
-//! blank lines are dropped, and a component's properties precede its subcomponents. Lines that
-//! cannot belong to any component are reported in [`Document::skipped`].
-
-mod codec;
-pub mod component;
-mod line;
-pub mod param;
-pub mod property;
-mod view;
+//! The tree of components.
 
 use std::{borrow::Cow, num::NonZeroUsize};
 
-pub use codec::{ReadError, ReadErrorKind};
-pub use line::{LineError, Param, Property};
-pub use view::{Reading, View, ViewMut};
-
-use crate::{model::string::Name, parser::escaped::Escaped};
-use component::ComponentKind;
-use line::Lines;
+use crate::{
+    component::ComponentKind,
+    error::{LineError, StructureError, StructureErrorKind},
+    fold::Folded,
+    line::{self, Lines, Property},
+    value::Name,
+    view::{View, ViewMut},
+};
 
 /// The deepest permitted nesting of components. RFC 5545 and its extensions never exceed four;
 /// the limit keeps hostile input from exhausting the stack.
@@ -67,7 +28,9 @@ pub struct Document<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Component<'a> {
     name: Cow<'a, str>,
+    /// The properties of this component, not including those of its subcomponents.
     pub properties: Vec<Property<'a>>,
+    /// The subcomponents.
     pub components: Vec<Component<'a>>,
 }
 
@@ -78,37 +41,19 @@ pub struct SkippedLine<'a> {
     pub source_line: NonZeroUsize,
     /// The content of the line, with folds removed.
     pub content: Cow<'a, [u8]>,
+    /// Why the line was skipped.
     pub reason: SkipReason,
 }
 
 /// The reason a line was skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SkipReason {
+    /// The line is not a property.
     #[error(transparent)]
     Malformed(#[from] LineError),
+    /// The line is a property, but does not belong to a component.
     #[error("property occurs outside of any component")]
     OutsideComponent,
-}
-
-/// An error in the nesting of components.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("line {source_line}: {kind}")]
-pub struct StructureError {
-    /// The 1-based line number in the source.
-    pub source_line: NonZeroUsize,
-    pub kind: StructureErrorKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum StructureErrorKind {
-    #[error("END:{found} has no matching BEGIN")]
-    UnexpectedEnd { found: String },
-    #[error("expected END:{expected}, found END:{found}")]
-    MismatchedEnd { expected: String, found: String },
-    #[error("BEGIN:{name} has no matching END")]
-    Unterminated { name: String },
-    #[error("components are nested more than {MAX_DEPTH} deep")]
-    TooDeep,
 }
 
 impl<'a> Document<'a> {
@@ -124,7 +69,7 @@ impl<'a> Document<'a> {
             let mut skip = |reason| {
                 document.skipped.push(SkippedLine {
                     source_line,
-                    content: Escaped(content).into_escaped_bytes(),
+                    content: Folded(content).unfold(),
                     reason,
                 })
             };
@@ -190,7 +135,7 @@ impl<'a> Document<'a> {
 /// Extracts the component name from a well-formed `BEGIN` or `END` line.
 fn component_name(content: &[u8]) -> Cow<'_, str> {
     let start = content.iter().position(|&b| b == b':').map_or(0, |i| i + 1);
-    match Escaped(&content[start..]).into_escaped_bytes() {
+    match Folded(&content[start..]).unfold() {
         Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes.trim_ascii()),
         Cow::Owned(bytes) => String::from_utf8_lossy(bytes.trim_ascii())
             .into_owned()

@@ -3,8 +3,10 @@
 /// A component with a statically known name.
 ///
 /// The properties available in a component are given by implementations of
-/// [`OnceIn`](super::property::OnceIn) and [`ManyIn`](super::property::ManyIn).
+/// [`OnceIn`](crate::property::OnceIn) and [`ManyIn`](crate::property::ManyIn).
 pub trait ComponentKind {
+    /// The name of the component.
+    /// The name of the component.
     const NAME: &'static str;
 }
 

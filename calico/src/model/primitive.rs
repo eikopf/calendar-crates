@@ -153,36 +153,10 @@ macro_rules! utc_offset {
     }};
 }
 
-/// Constructs a [`Date`] from input of the form `yyyy;MM;dd`. Panics if the date is invalid.
-#[macro_export]
-macro_rules! date {
-    ($year:expr ; $month:expr ; $day:expr) => {
-        ::calendar_types::time::Date::new(
-            ::calendar_types::time::Year::new($year).unwrap(),
-            ::calendar_types::time::Month::new($month).unwrap(),
-            ::calendar_types::time::Day::new($day).unwrap(),
-        )
-        .unwrap()
-    };
-}
-
-/// Constructs a [`Time`] from input of the form `hh;mm;ss`. Panics if the time is invalid.
-#[macro_export]
-macro_rules! time {
-    ($hours:expr ; $minutes:expr ; $seconds:expr) => {
-        ::calendar_types::time::Time::new(
-            ::calendar_types::time::Hour::new($hours).unwrap(),
-            ::calendar_types::time::Minute::new($minutes).unwrap(),
-            ::calendar_types::time::Second::new($seconds).unwrap(),
-            None,
-        )
-        .unwrap()
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{date, time};
 
     #[test]
     fn utc_offset_macro() {

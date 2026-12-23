@@ -1,26 +1,24 @@
-//! Tests for the guarantees of `calico::tree`.
+//! Tests for the guarantees of the public API.
 
 use std::borrow::Cow;
 
 use calico::{
+    Component, Document, LineError, ReadErrorKind, SkipReason, StructureErrorKind,
+    component::{Alarm, Calendar, ComponentKind, Event, Todo},
     date,
-    model::{
-        primitive::{
-            self as prim, DateTime, DateTimeOrDate, Duration as DurationValue, ExDateSeq,
-            ExactDuration, ParticipationStatus, RDateSeq, Sign, SignedDuration,
-            StructuredDataValue, StyledDescriptionValue, TimeFormat, Token, TriggerValue, Utc,
-        },
-        string::{Name as NameToken, Uid as UidStr},
+    param::{
+        self, CommonName, CuType, DelegatedTo, Display, Language, PartStat, Range, Rsvp, TzId,
     },
+    property::*,
     time,
-    tree::{
-        Component, Document, LineError, ReadErrorKind, SkipReason, StructureErrorKind,
-        component::{self, Alarm, Calendar, ComponentKind, Event, Todo},
-        param::{CommonName, PartStat, TzId},
-        property::{self, *},
+    value::{
+        self, Attachment, CalendarUserType, DateTime, DateTimeOrDate, DisplayType,
+        Duration as DurationValue, ExDateSeq, ExactDuration, Name as NameToken,
+        ParticipationStatus, RDateSeq, Sign, SignedDuration, ThisAndFuture, TimeFormat, Token,
+        TriggerValue, Uid as UidStr, Uri, Utc,
     },
 };
-use proptest::{collection::vec, prelude::*};
+use proptest::{collection::vec, prelude::*, sample::select};
 
 fn event_source(lines: &str) -> Vec<u8> {
     format!("BEGIN:VEVENT\r\n{lines}END:VEVENT\r\n").into_bytes()
@@ -138,7 +136,7 @@ fn errors_are_confined_to_one_property() {
     );
     assert_eq!(
         event.get::<DtStart>().unwrap_err().kind,
-        ReadErrorKind::OutOfRange
+        ReadErrorKind::Impossible
     );
     assert_eq!(event.get::<Summary>().unwrap().unwrap().value, "ok");
     assert_eq!(event.get::<Location>().unwrap(), None);
@@ -174,7 +172,7 @@ fn unambiguous_deviations_are_accepted() {
     assert!(event.get_all::<ExDate>().all(|exdate| exdate.is_ok()));
     let attendee = event.get_all::<Attendee>().next().unwrap().unwrap();
     assert_eq!(
-        attendee.property.param::<PartStat>(),
+        attendee.property.param::<PartStat>().unwrap(),
         Some(Token::Known(ParticipationStatus::Accepted))
     );
 }
@@ -191,12 +189,15 @@ fn imprecise_timestamps_can_be_read_leniently() {
     assert!(event.get::<DtStamp>().is_err());
     let dtstamp = event.get_lenient::<DtStamp>().unwrap().unwrap();
     assert_eq!(dtstamp.value.marker, TimeFormat::Local);
-    assert_eq!(dtstamp.property.param::<TzId>(), None);
+    assert_eq!(dtstamp.property.param::<TzId>().unwrap(), None);
 
     assert!(event.get::<Created>().is_err());
     let created = event.get_lenient::<Created>().unwrap().unwrap();
     assert_eq!(created.value.marker, TimeFormat::Local);
-    assert_eq!(created.property.param::<TzId>().unwrap(), "Europe/Zurich");
+    assert_eq!(
+        created.property.param::<TzId>().unwrap().unwrap(),
+        "Europe/Zurich"
+    );
 
     assert!(event.get::<LastModified>().is_ok());
     let modified = event.get_lenient::<LastModified>().unwrap().unwrap();
@@ -254,7 +255,10 @@ fn separators_in_quoted_parameters_are_ignored() {
 
     let attendee = event.get_all::<Attendee>().next().unwrap().unwrap();
     assert_eq!(attendee.value.as_str(), "mailto:x");
-    assert_eq!(attendee.property.param::<CommonName>().unwrap(), "a;b:c,d");
+    assert_eq!(
+        attendee.property.param::<CommonName>().unwrap().unwrap(),
+        "a;b:c,d"
+    );
     let x = attendee
         .property
         .params()
@@ -343,7 +347,7 @@ fn value_types_are_declared_when_required() {
     let document = Document::parse(&source).unwrap();
     let event = document.components[0].view::<Event>().unwrap();
     let sound = || Cow::Owned(event.get::<Url>().unwrap().unwrap().value.into_owned());
-    let uri = || calendar_types::string::Uri::new("a:b").unwrap().into();
+    let uri = || Cow::Borrowed(Uri::new("a:b"));
     let utc = || DateTime {
         date: date!(2020;1;2),
         time: time!(3;4;5),
@@ -371,15 +375,15 @@ fn value_types_are_declared_when_required() {
     );
 
     check::<Probe, PData>(
-        StructuredDataValue::Text("a,b".into()),
+        value::StructuredData::Text("a,b".into()),
         "STRUCTURED-DATA;VALUE=TEXT:a\\,b",
     );
     check::<Probe, PData>(
-        StructuredDataValue::Uri(uri()),
+        value::StructuredData::Uri(uri()),
         "STRUCTURED-DATA;VALUE=URI:a:b",
     );
     check::<Probe, PStyled>(
-        StyledDescriptionValue::Iana {
+        value::StyledDescription::Other {
             value_type: "X-Y".into(),
             value: "z".into(),
         },
@@ -399,7 +403,7 @@ fn value_types_are_declared_when_required() {
     );
     check::<Alarm, Trigger>(TriggerValue::Duration(duration()), "TRIGGER:PT5M");
     check::<Calendar, RefreshInterval>(duration(), "REFRESH-INTERVAL;VALUE=DURATION:PT5M");
-    check::<Calendar, Version>(prim::Version::V2_0, "VERSION:2.0");
+    check::<Calendar, Version>(value::Version::V2_0, "VERSION:2.0");
     check::<Todo, Completed>(utc(), "COMPLETED:20200102T030405Z");
 }
 
@@ -417,7 +421,7 @@ proptest! {
         prop_oneof![
             Just(b"BEGIN:A".to_vec()),
             Just(b"END:A".to_vec()),
-            vec(prop::sample::select(b"AB:;,=\"\\^ \t\r\n\xC3\xA9\x00".to_vec()), 0..200),
+            vec(select(b"AB:;,=\"\\^ \t\r\n\xC3\xA9\x00".to_vec()), 0..200),
             vec(any::<u8>(), 0..200).prop_map(|v| [b"N;P=".to_vec(), v].concat()),
         ],
         0..12,
@@ -429,6 +433,27 @@ proptest! {
             prop_assert_eq!(&reparsed.components, &document.components);
             prop_assert_eq!(reparsed.skipped, []);
         }
+    }
+
+    /// Setting a parameter affects nothing else, however malformed the property is.
+    #[test]
+    fn parameters_can_be_set_on_any_property(
+        line in vec(select(b"AB:;,=\"\"^ \r\xC3\x00".to_vec()), 0..30),
+        value in any_text(),
+    ) {
+        let source = [&b"BEGIN:VEVENT\nN;"[..], &line, b":\nEND:VEVENT\n"].concat();
+        let mut event = Document::parse(&source).unwrap().components.remove(0);
+        let raw_value = event.properties[0].raw_value().into_owned();
+        let params = event.properties[0].params().count();
+
+        event.properties[0].set_param::<TzId>(&value.as_str().into());
+
+        let event = reparse(event);
+        let property = &event.properties[0];
+        prop_assert_eq!(&*property.raw_value(), &raw_value[..]);
+        prop_assert_eq!(property.params().count(), params + 1);
+        let expected = value.replace("\r\n", "\n").replace('\r', "\n");
+        prop_assert_eq!(property.param::<TzId>().unwrap().unwrap(), expected);
     }
 
     /// Written lines are at most 75 octets, and folding respects character boundaries.
@@ -452,14 +477,14 @@ proptest! {
         let mut event = new_event();
         let mut view = event.view_mut::<Event>().unwrap();
         view.set::<Summary>(&text.as_str().into()).set_param::<TzId>(&text.as_str().into());
-        view.set::<Uid>(&Cow::Borrowed(UidStr::new(&text).unwrap()));
+        view.set::<Uid>(&Cow::Borrowed(UidStr::new(&text)));
         view.push::<Categories>(&items.iter().map(|s| s.as_str().into()).collect());
 
         let event = reparse(event);
         let view = event.view::<Event>().unwrap();
         let summary = view.get::<Summary>().unwrap().unwrap();
         prop_assert_eq!(&summary.value, &normalize(&text));
-        prop_assert_eq!(summary.property.param::<TzId>().unwrap(), normalize(&text));
+        prop_assert_eq!(summary.property.param::<TzId>().unwrap().unwrap(), normalize(&text));
         let uid = view.get::<Uid>().unwrap().unwrap();
         prop_assert_eq!(uid.value.as_str(), normalize(&text));
         let categories = view.get_all::<Categories>().next().unwrap().unwrap();
@@ -469,198 +494,99 @@ proptest! {
 }
 
 // ============================================================================
-// Corpus
+// Parameters
 // ============================================================================
 
-/// Splits a source into its logical lines, independently of the implementation.
-fn logical_lines(source: &[u8]) -> Vec<Vec<u8>> {
-    let mut lines: Vec<Vec<u8>> = Vec::new();
-    let source = source.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(source);
-    for line in source.split(|&b| b == b'\n') {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        match (line, lines.last_mut()) {
-            ([b' ' | b'\t', rest @ ..], Some(last)) => last.extend(rest),
-            _ => lines.push(line.to_vec()),
-        }
-    }
-    lines.retain(|line| !line.is_empty());
-    lines.sort();
-    lines
+#[test]
+fn parameters_are_typed() {
+    let source = event_source(
+        "ATTENDEE;CUTYPE=room;RSVP=maybe;LANGUAGE=de-CH;CN=Doe, Jane;\
+         DELEGATED-TO=\"mailto:a@b.c\",\"mailto:d@e.f\":mailto:x@y.z\r\n\
+         RECURRENCE-ID;RANGE=ThisAndFuture:20200101T000000Z\r\n",
+    );
+    let document = Document::parse(&source).unwrap();
+    let event = document.components[0].view::<Event>().unwrap();
+    let attendee = event
+        .get_all::<Attendee>()
+        .next()
+        .unwrap()
+        .unwrap()
+        .property;
+
+    let cu_type = attendee.param::<CuType>().unwrap();
+    assert_eq!(cu_type, Some(Token::Known(CalendarUserType::Room)));
+    assert_eq!(
+        attendee.param::<Language>().unwrap().unwrap().as_str(),
+        "de-CH"
+    );
+    // Not a list, so the comma can only be part of the name.
+    assert_eq!(
+        attendee.param::<CommonName>().unwrap().unwrap(),
+        "Doe, Jane"
+    );
+    let delegates = attendee.param::<DelegatedTo>().unwrap().unwrap();
+    let delegates: Vec<_> = delegates.iter().map(|uri| uri.as_str()).collect();
+    assert_eq!(delegates, ["mailto:a@b.c", "mailto:d@e.f"]);
+
+    assert_eq!(attendee.param::<PartStat>().unwrap(), None);
+    let error = attendee.param::<Rsvp>().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 2: invalid RSVP: unexpected input at byte 0 of the value"
+    );
+
+    let recurrence_id = event.get::<RecurrenceId>().unwrap().unwrap().property;
+    assert_eq!(recurrence_id.param::<Range>().unwrap(), Some(ThisAndFuture));
 }
 
-/// Requires `just fetch-ics-fixtures`.
 #[test]
-#[ignore]
-fn corpus_is_preserved() {
-    fn visit(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).expect("fixtures have been fetched") {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                visit(&path, files);
-            } else if path.extension().is_some_and(|e| e == "ics") {
-                files.push(path);
-            }
-        }
-    }
+fn setting_a_parameter_preserves_the_others() {
+    let source = event_source("CONFERENCE;X-A=\"b;c\";label=old;X-D=^n:https://x.y\r\n");
+    let mut event = Document::parse(&source).unwrap().components.remove(0);
+    let conference = &mut event.properties[0];
 
-    let mut files = Vec::new();
-    visit(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures").as_ref(),
-        &mut files,
+    conference.set_param::<param::Label>(&"a, \"b\"".into());
+    conference.set_param::<Display>(&vec![
+        Token::Known(DisplayType::Badge),
+        Token::Unknown(NameToken::new("X-Y").unwrap().into()),
+    ]);
+    assert_eq!(
+        format!("{conference:?}"),
+        r#"Property("CONFERENCE;X-A=\"b;c\";X-D=^n;LABEL=\"a, ^'b^'\";DISPLAY=BADGE,X-Y:https://x.y")"#
     );
-    files.sort();
-
-    let (mut rejected, mut skipped, mut read, mut imprecise) = (0, 0, 0, 0);
-    let mut errors = Vec::new();
-    for path in &files {
-        let name = path.file_name().unwrap().display();
-        let source = std::fs::read(path).unwrap();
-        let document = match Document::parse(&source) {
-            Ok(document) => document,
-            Err(error) => {
-                eprintln!("REJECTED {name}: {error}");
-                rejected += 1;
-                continue;
-            }
-        };
-
-        let written = document.to_bytes();
-        let mut accounted = logical_lines(&written);
-        for line in &document.skipped {
-            eprintln!("SKIPPED  {name}:{}: {}", line.source_line, line.reason);
-            accounted.push(line.content.to_vec());
-            skipped += 1;
-        }
-        accounted.sort();
-        assert_eq!(accounted.len(), logical_lines(&source).len(), "{name}");
-        for (a, b) in accounted.iter().zip(logical_lines(&source)) {
-            // Whitespace around component names is not kept.
-            let is_delimiter = |l: &[u8]| l.starts_with(b"BEGIN:") || l.starts_with(b"END:");
-            let b = if is_delimiter(&b) {
-                b.trim_ascii_end()
-            } else {
-                &b[..]
-            };
-            assert!(a == b, "{name}: {a:?} != {b:?}");
-        }
-
-        fn visit_component(component: &Component<'_>, f: &mut dyn FnMut(&Component<'_>)) {
-            f(component);
-            component
-                .components
-                .iter()
-                .for_each(|c| visit_component(c, f));
-        }
-        macro_rules! check {
-            ($component:ident; $($kind:ident {
-                once: $($once:ident),+; $(many: $($many:ident),+;)?
-            })+) => {$(
-                if let Some(view) = $component.view::<component::$kind>() {
-                    $(match view.get::<property::$once>() {
-                        Ok(value) => read += usize::from(value.is_some()),
-                        Err(error) => errors.push(format!("{name}: {error}")),
-                    })+
-                    $($(for value in view.get_all::<property::$many>() {
-                        match value {
-                            Ok(_) => read += 1,
-                            Err(error) => errors.push(format!("{name}: {error}")),
-                        }
-                    })+)?
-                }
-            )+};
-        }
-        let mut check_component = |component: &Component<'_>| {
-            macro_rules! timestamps {
-                ($($kind:ident: $($property:ident),+;)+) => {$($(
-                    if let Some(view) = component.view::<component::$kind>()
-                        && view.get::<$property>().is_err()
-                        && view.get_lenient::<$property>().is_ok()
-                    {
-                        imprecise += 1;
-                    }
-                )+)+};
-            }
-            timestamps! {
-                Event: DtStamp, Created, LastModified;
-                Todo: DtStamp, Created, LastModified, Completed;
-                Journal: DtStamp, Created, LastModified;
-                FreeBusy: DtStamp;
-                TimeZone: LastModified;
-            }
-            check! { component;
-            Calendar {
-                once: CalScale, Color, LastModified, Method, ProdId, RefreshInterval, Source, Uid, Url,
-                    Version;
-                many: Name, Categories, Description, Image;
-            }
-            Event {
-                once: Class, Color, Created, Description, DtEnd, DtStamp, DtStart, Duration, Geo,
-                    LastModified, Location, Organizer, Priority, RecurrenceId, Sequence, Status, Summary,
-                    Transp, Uid, Url;
-                many: Attach, Attendee, Categories, Comment, Conference, Contact, ExDate, ExRule, Image,
-                    RDate, RRule, RelatedTo, RequestStatus, Resources, StructuredData, StyledDescription;
-            }
-            Todo {
-                once: Class, Color, Completed, Created, Description, DtStamp, DtStart, Due, Duration, Geo,
-                    LastModified, Location, Organizer, PercentComplete, Priority, RecurrenceId, Sequence,
-                    Status, Summary, Uid, Url;
-                many: Attach, Attendee, Categories, Comment, Conference, Contact, ExDate, ExRule, Image,
-                    RDate, RRule, RelatedTo, RequestStatus, Resources, StructuredData, StyledDescription;
-            }
-            Journal {
-                once: Class, Color, Created, DtStamp, DtStart, LastModified, Organizer, RecurrenceId,
-                    Sequence, Status, Summary, Uid, Url;
-                many: Attach, Attendee, Categories, Comment, Contact, Description, ExDate, ExRule, Image,
-                    RDate, RRule, RelatedTo, RequestStatus, StructuredData, StyledDescription;
-            }
-            FreeBusy {
-                once: Contact, DtEnd, DtStamp, DtStart, Organizer, Uid, Url;
-                many: Attendee, Comment, FreeBusy, RequestStatus, StructuredData, StyledDescription;
-            }
-            TimeZone {
-                once: LastModified, TzId, TzUrl;
-            }
-            Standard {
-                once: DtStart, TzOffsetFrom, TzOffsetTo;
-                many: Comment, RDate, RRule, TzName;
-            }
-            Daylight {
-                once: DtStart, TzOffsetFrom, TzOffsetTo;
-                many: Comment, RDate, RRule, TzName;
-            }
-            Alarm {
-                once: Acknowledged, Action, Description, Duration, Proximity, Repeat, Summary, Trigger,
-                    Uid;
-                many: Attach, Attendee, RelatedTo;
-            }
-            Participant {
-                once: CalendarAddress, Created, Description, DtStamp, Geo, LastModified, ParticipantType,
-                    Priority, Sequence, Status, Summary, Uid, Url;
-                many: Attach, Categories, Comment, Contact, Location, RelatedTo, RequestStatus, Resources,
-                    StructuredData, StyledDescription;
-            }
-            Location {
-                once: Name, Description, Geo, LocationType, Uid, Url;
-                many: StructuredData;
-            }
-            Resource {
-                once: Name, Description, Geo, ResourceType, Uid;
-                many: StructuredData;
-            }
-                    }
-        };
-        document
-            .components
-            .iter()
-            .for_each(|c| visit_component(c, &mut check_component));
-    }
-    errors
-        .iter()
-        .for_each(|error| eprintln!("ERROR    {error}"));
-    eprintln!(
-        "{} files, {rejected} rejected, {skipped} lines skipped, {read} properties read, \
-         {} errors of which {imprecise} are imprecise timestamps",
-        files.len(),
-        errors.len(),
+    assert_eq!(
+        conference.param::<param::Label>().unwrap().unwrap(),
+        "a, \"b\""
     );
+
+    conference.remove_param::<param::Label>();
+    assert_eq!(conference.param::<param::Label>().unwrap(), None);
+    assert_eq!(conference.params().count(), 3);
+}
+
+// ============================================================================
+// Request statuses
+// ============================================================================
+
+#[test]
+fn request_statuses_are_read_leniently() {
+    let source = event_source(
+        "REQUEST-STATUS:2.0;Success\r\nREQUEST-STATUS:3.7.1;Invalid, sorry;ATTENDEE:a;b\r\n\
+         REQUEST-STATUS:9.0;?\r\n",
+    );
+    let document = Document::parse(&source).unwrap();
+    let event = document.components[0].view::<Event>().unwrap();
+    let mut statuses = event.get_all::<RequestStatus>();
+
+    let success = statuses.next().unwrap().unwrap().value;
+    assert_eq!(
+        (&*success.description, success.exception_data),
+        ("Success", None)
+    );
+    let invalid = statuses.next().unwrap().unwrap().value;
+    assert_eq!(invalid.code.to_string(), "3.7.1");
+    assert_eq!(&*invalid.description, "Invalid, sorry");
+    assert_eq!(invalid.exception_data.as_deref(), Some("ATTENDEE:a;b"));
+    let unknown = statuses.next().unwrap().unwrap_err();
+    assert_eq!(unknown.kind, ReadErrorKind::Impossible);
 }

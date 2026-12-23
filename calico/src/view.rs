@@ -2,10 +2,12 @@
 
 use std::marker::PhantomData;
 
-use super::{
-    Component, Property, ReadError,
+use crate::{
     codec::{self, Codec, LenientCodec},
     component::{ChildOf, ComponentKind},
+    document::Component,
+    error::{ReadError, ReadErrorKind},
+    line::Property,
     property::{ManyIn, OnceIn, PropertyKind},
 };
 
@@ -15,7 +17,9 @@ type LenientOf<'t, P> = <<P as PropertyKind>::Codec as LenientCodec>::Lenient<'t
 /// A value together with the property it was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading<'t, 'a, T> {
+    /// The value.
     pub value: T,
+    /// The property.
     pub property: &'t Property<'a>,
 }
 
@@ -34,11 +38,14 @@ impl<C> Clone for View<'_, '_, C> {
 
 impl<C> Copy for View<'_, '_, C> {}
 
-fn read<'t, 'a, P: PropertyKind>(
+fn read<'t, 'a, P: PropertyKind, T>(
     property: &'t Property<'a>,
-) -> Result<Reading<'t, 'a, ValueOf<'t, P>>, ReadError> {
-    let value = codec::read::<P::Codec>(P::NAME, property)?;
-    Ok(Reading { value, property })
+    read: impl FnOnce(&'t Property<'a>) -> Result<T, ReadErrorKind>,
+) -> Result<Reading<'t, 'a, T>, ReadError> {
+    match read(property) {
+        Ok(value) => Ok(Reading { value, property }),
+        Err(kind) => Err(ReadError::new(P::NAME, property, kind)),
+    }
 }
 
 impl<'t, 'a, C: ComponentKind> View<'t, 'a, C> {
@@ -58,7 +65,10 @@ impl<'t, 'a, C: ComponentKind> View<'t, 'a, C> {
     /// occurrence is used.
     #[allow(clippy::type_complexity)]
     pub fn get<P: OnceIn<C>>(self) -> Result<Option<Reading<'t, 'a, ValueOf<'t, P>>>, ReadError> {
-        self.occurrences::<P>().next().map(read::<P>).transpose()
+        self.occurrences::<P>()
+            .next()
+            .map(|property| read::<P, _>(property, P::Codec::read))
+            .transpose()
     }
 
     /// Like [`get`](Self::get), but if a value is invalid only because it is imprecise, returns it
@@ -69,12 +79,9 @@ impl<'t, 'a, C: ComponentKind> View<'t, 'a, C> {
     pub fn get_lenient<P: OnceIn<C, Codec: LenientCodec>>(
         self,
     ) -> Result<Option<Reading<'t, 'a, LenientOf<'t, P>>>, ReadError> {
-        let property = self.occurrences::<P>().next();
-        property
-            .map(|property| {
-                let value = codec::read_lenient::<P::Codec>(P::NAME, property)?;
-                Ok(Reading { value, property })
-            })
+        self.occurrences::<P>()
+            .next()
+            .map(|property| read::<P, _>(property, P::Codec::read_lenient))
             .transpose()
     }
 
@@ -82,7 +89,8 @@ impl<'t, 'a, C: ComponentKind> View<'t, 'a, C> {
     pub fn get_all<P: ManyIn<C>>(
         self,
     ) -> impl Iterator<Item = Result<Reading<'t, 'a, ValueOf<'t, P>>, ReadError>> {
-        self.occurrences::<P>().map(read::<P>)
+        self.occurrences::<P>()
+            .map(|property| read::<P, _>(property, P::Codec::read))
     }
 
     /// Iterates over the subcomponents of kind `D`.

@@ -4,7 +4,7 @@
 //! properties can be described outside of this crate:
 //!
 //! ```
-//! use calico::tree::{component::Event, property::{OnceIn, PropertyKind, Text}};
+//! use calico::{component::Event, property::{OnceIn, PropertyKind, Text}};
 //!
 //! enum AltDesc {}
 //!
@@ -16,27 +16,26 @@
 //! impl OnceIn<Event> for AltDesc {}
 //! ```
 
-pub use super::codec::{
-    Attachment, Codec, DateOrDateTime, ExDates, LenientCodec, RDates, Structured, Styled, Text,
-    TextList, Timestamp, TriggerTime, UidText, UriOrBinary, UriRef, Wire,
+pub use crate::codec::{
+    Codec, DateOrDateTime, ExDates, LenientCodec, RDates, RequestStatus as StatusReport,
+    Structured, Styled, Text, TextList, Timestamp, TriggerTime, UidText, UriOrBinary, UriRef, Wire,
 };
-use super::component::{self as comp, ComponentKind};
-use crate::model::{
-    css::Css3Color,
-    primitive::{
-        self as prim, AlarmAction, ClassValue, CompletionPercentage, Gregorian, Integer, Period,
-        ProximityValue, SignedDuration, TimeTransparency, Token, UtcOffset,
+use crate::{
+    component::{self as comp, ComponentKind},
+    value::{
+        self, AlarmAction, ClassValue, Css3Color, Gregorian, Integer, Percent, Period,
+        ProximityValue, SignedDuration, TimeTransparency, Token, UtcOffset, recurrence,
     },
-    rrule,
-    string::Name as NameToken,
 };
 
 /// A property with a statically known name and type.
 pub trait PropertyKind {
+    /// The name of the property.
     const NAME: &'static str;
     /// The value type to declare when writing, for those properties which require a `VALUE`
     /// parameter in every case.
     const EXPLICIT_VALUE_TYPE: Option<&'static str> = None;
+    /// The codec for its value.
     type Codec: Codec;
 }
 
@@ -69,7 +68,7 @@ macro_rules! contents {
     )+};
 }
 
-type Extensible<T> = Wire<Token<T, Box<NameToken>>>;
+type Extensible<T> = Wire<Token<T, Box<value::Name>>>;
 
 properties! {
     // RFC 5545
@@ -91,23 +90,23 @@ properties! {
     Duration = "DURATION" as Wire<SignedDuration>;
     ExDate = "EXDATE" as ExDates;
     FreeBusy = "FREEBUSY" as Wire<Vec<Period>>;
-    Geo = "GEO" as Wire<prim::Geo>;
+    Geo = "GEO" as Wire<value::Geo>;
     LastModified = "LAST-MODIFIED" as Timestamp;
     Location = "LOCATION" as Text;
-    Method = "METHOD" as Extensible<prim::Method>;
+    Method = "METHOD" as Extensible<value::Method>;
     Organizer = "ORGANIZER" as UriRef;
-    PercentComplete = "PERCENT-COMPLETE" as Wire<CompletionPercentage>;
-    Priority = "PRIORITY" as Wire<prim::Priority>;
+    PercentComplete = "PERCENT-COMPLETE" as Wire<Percent>;
+    Priority = "PRIORITY" as Wire<value::Priority>;
     ProdId = "PRODID" as Text;
     RDate = "RDATE" as RDates;
-    RRule = "RRULE" as Wire<rrule::RRule>;
+    RRule = "RRULE" as Wire<recurrence::RRule>;
     RecurrenceId = "RECURRENCE-ID" as DateOrDateTime;
     RelatedTo = "RELATED-TO" as UidText;
     Repeat = "REPEAT" as Wire<Integer>;
-    RequestStatus = "REQUEST-STATUS" as Wire<prim::RequestStatus>;
+    RequestStatus = "REQUEST-STATUS" as StatusReport;
     Resources = "RESOURCES" as TextList;
     Sequence = "SEQUENCE" as Wire<Integer>;
-    Status = "STATUS" as Wire<prim::Status>;
+    Status = "STATUS" as Wire<value::Status>;
     Summary = "SUMMARY" as Text;
     Transp = "TRANSP" as Wire<TimeTransparency>;
     Trigger = "TRIGGER" as TriggerTime;
@@ -118,9 +117,9 @@ properties! {
     TzUrl = "TZURL" as UriRef;
     Uid = "UID" as UidText;
     Url = "URL" as UriRef;
-    Version = "VERSION" as Wire<prim::Version>;
+    Version = "VERSION" as Wire<value::Version>;
     // RFC 2445, deprecated by RFC 5545
-    ExRule = "EXRULE" as Wire<rrule::RRule>;
+    ExRule = "EXRULE" as Wire<recurrence::RRule>;
     // RFC 7986
     Color = "COLOR" as Wire<Css3Color>;
     Conference = "CONFERENCE" as UriRef, VALUE = "URI";
@@ -131,8 +130,8 @@ properties! {
     // RFC 9073
     CalendarAddress = "CALENDAR-ADDRESS" as UriRef;
     LocationType = "LOCATION-TYPE" as TextList;
-    ParticipantType = "PARTICIPANT-TYPE" as Extensible<prim::ParticipantType>;
-    ResourceType = "RESOURCE-TYPE" as Extensible<prim::ResourceType>;
+    ParticipantType = "PARTICIPANT-TYPE" as Extensible<value::ParticipantType>;
+    ResourceType = "RESOURCE-TYPE" as Extensible<value::ResourceType>;
     StructuredData = "STRUCTURED-DATA" as Structured;
     StyledDescription = "STYLED-DESCRIPTION" as Styled;
     // RFC 9074

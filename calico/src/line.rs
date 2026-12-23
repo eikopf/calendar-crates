@@ -2,20 +2,23 @@
 
 use std::{borrow::Cow, num::NonZeroUsize, str::Utf8Error};
 
-use super::param::ParamKind;
-use crate::parser::escaped::{Escaped, IterOffsets};
+use crate::{
+    error::{LineError, ReadError},
+    fold::{Folded, Tokens},
+    param::{ParamCodec, ParamKind},
+};
 
 /// The longest permitted physical line, excluding its terminator (RFC 5545 §3.1).
 const MAX_LINE_OCTETS: usize = 75;
 
 /// Iterates over the non-blank logical lines of a source, leaving folds in place.
-pub(super) struct Lines<'a> {
+pub(crate) struct Lines<'a> {
     rest: &'a [u8],
     next_line: NonZeroUsize,
 }
 
 impl<'a> Lines<'a> {
-    pub(super) fn new(source: &'a [u8]) -> Self {
+    pub(crate) fn new(source: &'a [u8]) -> Self {
         Self {
             rest: source.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(source),
             next_line: NonZeroUsize::MIN,
@@ -49,7 +52,7 @@ impl<'a> Iterator for Lines<'a> {
                 [line @ .., b'\r'] if terminated => line,
                 line => line,
             };
-            if !Escaped(line).is_empty() {
+            if !Folded(line).is_empty() {
                 return Some((source_line, line));
             }
         }
@@ -57,14 +60,7 @@ impl<'a> Iterator for Lines<'a> {
     }
 }
 
-/// The reason a line is not a property.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum LineError {
-    #[error("line does not start with a property name")]
-    InvalidName,
-    #[error("line has no ':' separating its name from its value")]
-    MissingColon,
-}
+type ParamValueOf<'t, P> = <<P as ParamKind>::Codec as ParamCodec>::Value<'t>;
 
 /// A property, stored as an uninterpreted content line.
 ///
@@ -90,7 +86,7 @@ const fn is_name_byte(b: u8) -> bool {
 }
 
 /// Returns `true` iff `name` can be written as a property or parameter name.
-pub(super) const fn is_name(name: &str) -> bool {
+pub(crate) const fn is_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -104,8 +100,8 @@ pub(super) const fn is_name(name: &str) -> bool {
 
 impl<'a> Property<'a> {
     /// Parses a single line, which must contain no newlines other than folds.
-    pub(super) fn parse(line: &'a [u8], source_line: NonZeroUsize) -> Result<Self, LineError> {
-        let mut bytes = IterOffsets::new(line);
+    pub(crate) fn parse(line: &'a [u8], source_line: NonZeroUsize) -> Result<Self, LineError> {
+        let mut bytes = Folded(line).tokens();
         let mut has_name = false;
         let (name_end, delimiter) = loop {
             match bytes.next() {
@@ -121,7 +117,7 @@ impl<'a> Property<'a> {
             name_end
         } else {
             // An unbalanced quote would hide the separator, so fall back to the first colon.
-            unquoted(bytes, b':')
+            unquoted(bytes.clone(), b':')
                 .next()
                 .or_else(|| bytes.find(|&(_, b)| b == b':').map(|(offset, _)| offset))
                 .ok_or(LineError::MissingColon)?
@@ -136,7 +132,7 @@ impl<'a> Property<'a> {
     }
 
     /// Builds a property from parts which are already encoded.
-    pub(super) fn from_encoded(name: &str, params: &str, value: &str) -> Property<'static> {
+    pub(crate) fn from_encoded(name: &str, params: &str, value: &str) -> Property<'static> {
         debug_assert!(is_name(name));
         debug_assert!(!params.contains('\n') && !value.contains('\n'));
         let line = format!("{name}{params}:{value}");
@@ -150,21 +146,21 @@ impl<'a> Property<'a> {
 
     /// The name of this property as written.
     pub fn name(&self) -> Cow<'_, str> {
-        lossy(Escaped(&self.line[..self.name_end]))
+        lossy(Folded(&self.line[..self.name_end]))
     }
 
     /// Returns `true` iff this property has the given name, ignoring case.
     pub fn is_named(&self, name: &str) -> bool {
-        eq_ignore_case(Escaped(&self.line[..self.name_end]), name)
+        eq_ignore_case(Folded(&self.line[..self.name_end]), name)
     }
 
     /// The value of this property as written, except that folds are removed.
     pub fn raw_value(&self) -> Cow<'_, [u8]> {
-        self.value().into_escaped_bytes()
+        self.value().unfold()
     }
 
-    pub(super) fn value(&self) -> Escaped<'_> {
-        Escaped(&self.line[self.value_start..])
+    pub(crate) fn value(&self) -> Folded<'_> {
+        Folded(&self.line[self.value_start..])
     }
 
     /// The 1-based line number of this property, or `None` if it did not come from a source.
@@ -175,40 +171,56 @@ impl<'a> Property<'a> {
     /// Iterates over the parameters in the order they were written.
     pub fn params(&self) -> impl Iterator<Item = Param<'_>> {
         let span = &self.line[self.name_end..self.value_start - 1];
-        split_unquoted(Escaped(span), b';')
+        split_unquoted(Folded(span), b';')
             .filter(|param| !param.is_empty())
             .map(Param::parse)
     }
 
-    /// Reads a parameter, or `None` if it is absent or its value is not a valid `P`.
-    pub fn param<P: ParamKind>(&self) -> Option<P::Value<'_>> {
+    /// Reads a parameter, or returns `None` if it is absent. If it is repeated, the first
+    /// occurrence is used.
+    pub fn param<P: ParamKind>(&self) -> Result<Option<ParamValueOf<'_, P>>, ReadError> {
         self.params()
             .find(|param| param.is_named(P::NAME))
-            .and_then(|param| param.values().next()?.ok())
-            .and_then(P::read)
+            .map(|param| P::Codec::read(param).map_err(|kind| ReadError::new(P::NAME, self, kind)))
+            .transpose()
     }
 
     /// Sets a parameter, replacing any previous occurrences.
-    pub fn set_param<P: ParamKind>(&mut self, value: &P::Value<'_>) -> &mut Self {
+    pub fn set_param<P: ParamKind>(&mut self, value: &ParamValueOf<'_, P>) -> &mut Self {
+        let param = encode_param(P::NAME, P::Codec::write(value));
+        self.replace_param::<P>(param.as_bytes());
+        self
+    }
+
+    /// Removes every occurrence of a parameter.
+    pub fn remove_param<P: ParamKind>(&mut self) {
+        self.replace_param::<P>(b"");
+    }
+
+    fn replace_param<P: ParamKind>(&mut self, replacement: &[u8]) {
         const { assert!(is_name(P::NAME), "invalid parameter name") }
 
-        let mut line = Escaped(&self.line[..self.name_end])
-            .into_escaped_bytes()
-            .into_owned();
-        let name_end = line.len();
+        let name = Folded(&self.line[..self.name_end]).unfold();
+        let name_end = name.len();
+        let mut line = Vec::with_capacity(self.line.len() + replacement.len());
+        line.extend_from_slice(&name);
         for param in self.params().filter(|param| !param.is_named(P::NAME)) {
+            let param = param.source.unfold();
             line.push(b';');
-            line.extend_from_slice(&param.source.into_escaped_bytes());
+            line.extend_from_slice(&param);
+            // An unbalanced quote would extend over whatever follows.
+            if param.iter().filter(|&&b| b == b'"').count() % 2 != 0 {
+                line.push(b'"');
+            }
         }
-        line.extend_from_slice(encode_param(P::NAME, &P::write(value)).as_bytes());
+        line.extend_from_slice(replacement);
         line.push(b':');
         let value_start = line.len();
         line.extend_from_slice(&self.raw_value());
 
-        self.line = line.into();
         self.name_end = name_end;
         self.value_start = value_start;
-        self
+        self.line = line.into();
     }
 
     /// Detaches the property from its source.
@@ -219,14 +231,14 @@ impl<'a> Property<'a> {
         }
     }
 
-    pub(super) fn write_to(&self, out: &mut Vec<u8>) {
-        write_folded(&Escaped(&self.line).into_escaped_bytes(), out);
+    pub(crate) fn write_to(&self, out: &mut Vec<u8>) {
+        write_folded(&Folded(&self.line).unfold(), out);
     }
 }
 
 impl PartialEq for Property<'_> {
     fn eq(&self, other: &Self) -> bool {
-        let bytes = |line| IterOffsets::new(line).map(|(_, b)| b);
+        let bytes = |line| Folded(line).tokens().map(|(_, b)| b);
         bytes(&self.line).eq(bytes(&other.line))
     }
 }
@@ -235,29 +247,29 @@ impl Eq for Property<'_> {}
 
 impl std::fmt::Debug for Property<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Property({:?})", lossy(Escaped(&self.line)))
+        write!(f, "Property({:?})", lossy(Folded(&self.line)))
     }
 }
 
 /// A property parameter.
 #[derive(Debug, Clone, Copy)]
 pub struct Param<'t> {
-    source: Escaped<'t>,
-    name: Escaped<'t>,
-    value: Escaped<'t>,
+    source: Folded<'t>,
+    name: Folded<'t>,
+    value: Folded<'t>,
 }
 
 impl<'t> Param<'t> {
-    fn parse(source: Escaped<'t>) -> Self {
-        let equals = IterOffsets::new(source.0).find(|&(_, b)| b == b'=');
+    fn parse(source: Folded<'t>) -> Self {
+        let equals = source.tokens().find(|&(_, b)| b == b'=');
         let (name, value) = match equals {
             Some((offset, _)) => (&source.0[..offset], &source.0[offset + 1..]),
             None => (source.0, &[][..]),
         };
         Self {
             source,
-            name: Escaped(name),
-            value: Escaped(value),
+            name: Folded(name),
+            value: Folded(value),
         }
     }
 
@@ -271,26 +283,35 @@ impl<'t> Param<'t> {
         eq_ignore_case(self.name, name)
     }
 
-    /// Iterates over the comma-separated values, removing quotes and decoding RFC 6868 escapes.
+    /// The entire value, without quotes and with RFC 6868 escapes decoded.
+    ///
+    /// This is appropriate for parameters which are not lists, since it does not require commas
+    /// to have been quoted.
+    pub fn text(&self) -> Result<Cow<'t, str>, Utf8Error> {
+        decode_param_value(self.value)
+    }
+
+    /// Iterates over the comma-separated values, without quotes and with RFC 6868 escapes decoded.
     pub fn values(&self) -> impl Iterator<Item = Result<Cow<'t, str>, Utf8Error>> + use<'t> {
-        split_unquoted(self.value, b',').map(|value| {
-            let value = value.try_into_cow_str()?;
-            Ok(match value {
-                Cow::Borrowed(s) => decode_param_value(unquote(s)),
-                Cow::Owned(s) => decode_param_value(unquote(&s)).into_owned().into(),
-            })
-        })
+        split_unquoted(self.value, b',').map(decode_param_value)
     }
 }
 
-fn unquote(s: &str) -> &str {
-    s.strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(s)
+fn decode_param_value(span: Folded<'_>) -> Result<Cow<'_, str>, Utf8Error> {
+    fn unquote(s: &str) -> &str {
+        s.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(s)
+    }
+
+    Ok(match span.to_str()? {
+        Cow::Borrowed(s) => unescape_param(unquote(s)),
+        Cow::Owned(s) => unescape_param(unquote(&s)).into_owned().into(),
+    })
 }
 
 /// Decodes the escapes of RFC 6868 §3.
-fn decode_param_value(s: &str) -> Cow<'_, str> {
+fn unescape_param(s: &str) -> Cow<'_, str> {
     if !s.contains('^') {
         return s.into();
     }
@@ -313,28 +334,38 @@ fn decode_param_value(s: &str) -> Cow<'_, str> {
 }
 
 /// Encodes a parameter, including the preceding semicolon.
-pub(super) fn encode_param(name: &str, value: &str) -> String {
-    let quote = if value.contains([',', ';', ':']) {
-        "\""
-    } else {
-        ""
-    };
-    let mut out = format!(";{name}={quote}");
-    let mut chars = value.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '^' => out.push_str("^^"),
-            '"' => out.push_str("^'"),
-            '\r' if chars.peek() == Some(&'\n') => {}
-            '\r' | '\n' => out.push_str("^n"),
-            c => out.push(c),
+pub(crate) fn encode_param<'v>(
+    name: &str,
+    values: impl IntoIterator<Item = Cow<'v, str>>,
+) -> String {
+    let mut out = format!(";{name}=");
+    for (i, value) in values.into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
         }
+        let quote = if value.contains([',', ';', ':']) {
+            "\""
+        } else {
+            ""
+        };
+        out.push_str(quote);
+        let mut chars = value.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '^' => out.push_str("^^"),
+                '"' => out.push_str("^'"),
+                '\r' if chars.peek() == Some(&'\n') => {}
+                '\r' | '\n' => out.push_str("^n"),
+                c => out.push(c),
+            }
+        }
+        out.push_str(quote);
     }
-    out + quote
+    out
 }
 
 /// Yields the offsets of each unquoted `target`.
-fn unquoted(bytes: IterOffsets<'_>, target: u8) -> impl Iterator<Item = usize> + use<'_> {
+fn unquoted(bytes: Tokens<'_>, target: u8) -> impl Iterator<Item = usize> + use<'_> {
     let mut quoted = false;
     bytes.filter_map(move |(offset, b)| {
         quoted ^= b == b'"';
@@ -342,37 +373,37 @@ fn unquoted(bytes: IterOffsets<'_>, target: u8) -> impl Iterator<Item = usize> +
     })
 }
 
-fn split_unquoted(span: Escaped<'_>, separator: u8) -> impl Iterator<Item = Escaped<'_>> {
-    split_at_offsets(span, unquoted(IterOffsets::new(span.0), separator))
+fn split_unquoted(span: Folded<'_>, separator: u8) -> impl Iterator<Item = Folded<'_>> {
+    split_at_offsets(span, unquoted(span.tokens(), separator))
 }
 
 /// Splits a span at single-byte separators located at the given offsets.
-pub(super) fn split_at_offsets<'t>(
-    span: Escaped<'t>,
+pub(crate) fn split_at_offsets<'t>(
+    span: Folded<'t>,
     offsets: impl Iterator<Item = usize>,
-) -> impl Iterator<Item = Escaped<'t>> {
+) -> impl Iterator<Item = Folded<'t>> {
     let mut start = 0;
     offsets.chain([span.0.len()]).map(move |end| {
-        let part = Escaped(&span.0[start..end]);
+        let part = Folded(&span.0[start..end]);
         start = end + 1;
         part
     })
 }
 
-fn eq_ignore_case(span: Escaped<'_>, s: &str) -> bool {
-    let bytes = IterOffsets::new(span.0).map(|(_, b)| b.to_ascii_lowercase());
+fn eq_ignore_case(span: Folded<'_>, s: &str) -> bool {
+    let bytes = span.tokens().map(|(_, b)| b.to_ascii_lowercase());
     bytes.eq(s.bytes().map(|b| b.to_ascii_lowercase()))
 }
 
-fn lossy(span: Escaped<'_>) -> Cow<'_, str> {
-    match span.into_escaped_bytes() {
+fn lossy(span: Folded<'_>) -> Cow<'_, str> {
+    match span.unfold() {
         Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes),
         Cow::Owned(bytes) => String::from_utf8_lossy(&bytes).into_owned().into(),
     }
 }
 
 /// Writes a line which contains no folds, adding folds and a terminator.
-pub(super) fn write_folded(mut line: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn write_folded(mut line: &[u8], out: &mut Vec<u8>) {
     let is_continuation = |b: u8| b & 0b1100_0000 == 0b1000_0000;
 
     let mut limit = MAX_LINE_OCTETS;
