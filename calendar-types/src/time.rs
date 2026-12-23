@@ -4,6 +4,8 @@ use std::{convert::Infallible, num::NonZero};
 
 use thiserror::Error;
 
+use crate::primitive::Sign;
+
 /// One of the seven weekdays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -505,6 +507,11 @@ pub enum Day {
 }
 
 impl Day {
+    /// Iterates over the days of a month in ascending order.
+    pub fn iter() -> impl ExactSizeIterator<Item = Self> {
+        (1..31 + 1u8).map(|n| Self::new(n).expect("the number is in range"))
+    }
+
     /// Creates a `Day` from a 1-based day number, returning an error if out of range.
     #[inline(always)]
     pub const fn new(value: u8) -> Result<Self, InvalidDayError> {
@@ -632,6 +639,11 @@ pub enum Hour {
 }
 
 impl Hour {
+    /// Iterates over the hours of a day in ascending order.
+    pub fn iter() -> impl ExactSizeIterator<Item = Self> {
+        (0..23 + 1u8).map(|n| Self::new(n).expect("the number is in range"))
+    }
+
     /// Creates an `Hour` from a raw `u8`, returning an error if greater than 23.
     pub const fn new(value: u8) -> Result<Self, InvalidHourError> {
         match NonZero::new(value) {
@@ -721,6 +733,11 @@ pub enum Minute {
 }
 
 impl Minute {
+    /// Iterates over the minutes of an hour in ascending order.
+    pub fn iter() -> impl ExactSizeIterator<Item = Self> {
+        (0..59 + 1u8).map(|n| Self::new(n).expect("the number is in range"))
+    }
+
     /// Creates a `Minute` from a raw `u8`, returning an error if greater than 59.
     pub const fn new(value: u8) -> Result<Self, InvalidMinuteError> {
         match NonZero::new(value) {
@@ -811,6 +828,11 @@ pub enum Second {
 }
 
 impl Second {
+    /// Iterates over the seconds of a minute, including the leap second in ascending order.
+    pub fn iter() -> impl ExactSizeIterator<Item = Self> {
+        (0..60 + 1u8).map(|n| Self::new(n).expect("the number is in range"))
+    }
+
     /// Creates a `Second` from a raw `u8`, returning an error if greater than 60.
     pub const fn new(value: u8) -> Result<Self, InvalidSecondError> {
         match NonZero::new(value) {
@@ -975,6 +997,69 @@ pub enum InvalidFractionalSecondError {
     /// The value exceeds nine decimal digits.
     #[error("{0} has more than nine decimal digits")]
     TooManyDigits(NonZero<u32>),
+}
+
+/// Either a full datetime or a date-only value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateTimeOrDate<M = TimeFormat> {
+    /// A full datetime value.
+    DateTime(DateTime<M>),
+    /// A date-only value.
+    Date(Date),
+}
+
+impl<M> DateTimeOrDate<M> {
+    /// Returns `true` if this is a date-only value.
+    pub fn is_date(&self) -> bool {
+        matches!(self, Self::Date(_))
+    }
+
+    /// Returns `true` if this is a full datetime value.
+    pub fn is_date_time(&self) -> bool {
+        matches!(self, Self::DateTime(_))
+    }
+
+    /// Converts the marker type of the inner datetime.
+    pub fn map_marker<N>(self, f: impl FnOnce(M) -> N) -> DateTimeOrDate<N> {
+        match self {
+            Self::DateTime(dt) => DateTimeOrDate::DateTime(DateTime {
+                date: dt.date,
+                time: dt.time,
+                marker: f(dt.marker),
+            }),
+            Self::Date(d) => DateTimeOrDate::Date(d),
+        }
+    }
+}
+
+/// An offset from UTC to some local time (RFC 5545 §3.3.14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UtcOffset {
+    /// The sign of the offset (positive = east of UTC).
+    pub sign: Sign,
+    /// The hour component of the offset.
+    pub hour: Hour,
+    /// The minute component of the offset.
+    pub minute: Minute,
+    /// The second component of the offset.
+    pub second: NonLeapSecond,
+}
+
+impl std::fmt::Display for UtcOffset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}{:02}:{:02}",
+            self.sign.as_char(),
+            self.hour as u8,
+            self.minute as u8
+        )?;
+        let sec = self.second as u8;
+        if sec != 0 {
+            write!(f, ":{sec:02}")?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

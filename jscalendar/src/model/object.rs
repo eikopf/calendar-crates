@@ -30,14 +30,13 @@ use crate::{
             ImplicitJsonPointer, InvalidImplicitJsonPointerError, LanguageTag, MediaType, Uid, Uri,
         },
         time::{
-            Date, DateTime, Day, Duration, Hour, IsoWeek, Local, Minute, Month, NonLeapSecond,
+            Date, DateTime, Day, Duration, Hour, IsoWeek, Local, Minute, Month, NonLeapSecond, Second,
             Sign, SignedDuration, Utc, UtcOffset, Weekday, Year,
         },
     },
 };
-use rfc5545_types::rrule::{MonthNum, Skip, weekday_num_set::WeekdayNumSet};
-use rfc5545_types::string::Name;
-use rfc5545_types::time::DateTimeOrDate;
+use calendar_types::rrule::{MonthNum, Skip, weekday_num_set::WeekdayNumSet};
+use calendar_types::{string::Name, time::DateTimeOrDate};
 
 type Token<T> = super::set::Token<T, Box<str>>;
 
@@ -1242,10 +1241,10 @@ fn parse_by_hour<V: DestructibleJsonValue>(
             TypeErrorOr::TypeError(t) => TypeErrorOr::TypeError(t),
             TypeErrorOr::Other(_) => TypeErrorOr::Other(ByRuleParseError::InvalidValue),
         })?;
-        let h = crate::model::rrule::Hour::from_repr(
+        let h = Hour::new(
             u8::try_from(n.get()).map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?,
         )
-        .ok_or(TypeErrorOr::Other(ByRuleParseError::InvalidValue))?;
+        .map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?;
         set.set(h);
     }
     Ok(set)
@@ -1261,10 +1260,10 @@ fn parse_by_minute<V: DestructibleJsonValue>(
             TypeErrorOr::TypeError(t) => TypeErrorOr::TypeError(t),
             TypeErrorOr::Other(_) => TypeErrorOr::Other(ByRuleParseError::InvalidValue),
         })?;
-        let m = crate::model::rrule::Minute::from_repr(
+        let m = Minute::new(
             u8::try_from(n.get()).map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?,
         )
-        .ok_or(TypeErrorOr::Other(ByRuleParseError::InvalidValue))?;
+        .map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?;
         set.set(m);
     }
     Ok(set)
@@ -1280,10 +1279,10 @@ fn parse_by_second<V: DestructibleJsonValue>(
             TypeErrorOr::TypeError(t) => TypeErrorOr::TypeError(t),
             TypeErrorOr::Other(_) => TypeErrorOr::Other(ByRuleParseError::InvalidValue),
         })?;
-        let s = crate::model::rrule::Second::from_repr(
+        let s = Second::new(
             u8::try_from(n.get()).map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?,
         )
-        .ok_or(TypeErrorOr::Other(ByRuleParseError::InvalidValue))?;
+        .map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?;
         set.set(s);
     }
     Ok(set)
@@ -1347,10 +1346,10 @@ fn parse_by_month_day<V: DestructibleJsonValue>(
         } else {
             (Sign::Neg, raw.unsigned_abs())
         };
-        let md = crate::model::rrule::MonthDay::from_repr(
+        let md = Day::new(
             u8::try_from(abs).map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?,
         )
-        .ok_or(TypeErrorOr::Other(ByRuleParseError::InvalidValue))?;
+        .map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?;
         let idx = crate::model::rrule::MonthDaySetIndex::from_signed_month_day(sign, md);
         set.set(idx);
     }
@@ -4277,9 +4276,9 @@ fn serialize_by_day<V: ConstructibleJsonValue>(set: &WeekdayNumSet) -> V {
     V::array(arr)
 }
 
-fn serialize_second_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::SecondSet) -> V {
+fn serialize_second_set<V: ConstructibleJsonValue>(set: &calendar_types::rrule::SecondSet) -> V {
     let mut arr = V::Array::new();
-    for sec in rfc5545_types::rrule::Second::iter() {
+    for sec in Second::iter() {
         if set.get(sec) {
             arr.push(V::unsigned_int(UnsignedInt::new(sec as u64).unwrap()));
         }
@@ -4287,9 +4286,9 @@ fn serialize_second_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::S
     V::array(arr)
 }
 
-fn serialize_minute_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::MinuteSet) -> V {
+fn serialize_minute_set<V: ConstructibleJsonValue>(set: &calendar_types::rrule::MinuteSet) -> V {
     let mut arr = V::Array::new();
-    for min in rfc5545_types::rrule::Minute::iter() {
+    for min in Minute::iter() {
         if set.get(min) {
             arr.push(V::unsigned_int(UnsignedInt::new(min as u64).unwrap()));
         }
@@ -4297,9 +4296,9 @@ fn serialize_minute_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::M
     V::array(arr)
 }
 
-fn serialize_hour_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::HourSet) -> V {
+fn serialize_hour_set<V: ConstructibleJsonValue>(set: &calendar_types::rrule::HourSet) -> V {
     let mut arr = V::Array::new();
-    for hr in rfc5545_types::rrule::Hour::iter() {
+    for hr in Hour::iter() {
         if set.get(hr) {
             arr.push(V::unsigned_int(UnsignedInt::new(hr as u64).unwrap()));
         }
@@ -4307,7 +4306,7 @@ fn serialize_hour_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::Hou
     V::array(arr)
 }
 
-fn serialize_month_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::MonthSet) -> V {
+fn serialize_month_set<V: ConstructibleJsonValue>(set: &calendar_types::rrule::MonthSet) -> V {
     let mut arr = V::Array::new();
         for month in set.iter() {
         arr.push(V::string(month.to_string()));
@@ -4315,12 +4314,12 @@ fn serialize_month_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::Mo
     V::array(arr)
 }
 
-fn serialize_month_day_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::MonthDaySet) -> V {
-    use rfc5545_types::rrule::{MonthDay, MonthDaySetIndex};
+fn serialize_month_day_set<V: ConstructibleJsonValue>(set: &calendar_types::rrule::MonthDaySet) -> V {
+    use calendar_types::rrule::MonthDaySetIndex;
     let mut arr = V::Array::new();
     // Positive days 1..=31
     for d in 1..=31u8 {
-        if let Some(md) = MonthDay::from_repr(d) {
+        if let Ok(md) = Day::new(d) {
             let idx = MonthDaySetIndex::from_signed_month_day(Sign::Pos, md);
             if set.get(idx) {
                 arr.push(V::int(crate::json::Int::new(d as i64).unwrap()));
@@ -4329,7 +4328,7 @@ fn serialize_month_day_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule
     }
     // Negative days -31..=-1
     for d in 1..=31u8 {
-        if let Some(md) = MonthDay::from_repr(d) {
+        if let Ok(md) = Day::new(d) {
             let idx = MonthDaySetIndex::from_signed_month_day(Sign::Neg, md);
             if set.get(idx) {
                 arr.push(V::int(crate::json::Int::new(-(d as i64)).unwrap()));
@@ -4339,7 +4338,7 @@ fn serialize_month_day_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule
     V::array(arr)
 }
 
-fn serialize_year_day_nums<V: ConstructibleJsonValue>(set: &BTreeSet<rfc5545_types::rrule::YearDayNum>) -> V {
+fn serialize_year_day_nums<V: ConstructibleJsonValue>(set: &BTreeSet<calendar_types::rrule::YearDayNum>) -> V {
     let mut arr = V::Array::with_capacity(set.len());
     for ydn in set {
         // YearDayNum wraps a NonZero<i16>
@@ -4349,8 +4348,8 @@ fn serialize_year_day_nums<V: ConstructibleJsonValue>(set: &BTreeSet<rfc5545_typ
     V::array(arr)
 }
 
-fn serialize_week_no_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::WeekNoSet) -> V {
-    use rfc5545_types::rrule::WeekNoSetIndex;
+fn serialize_week_no_set<V: ConstructibleJsonValue>(set: &calendar_types::rrule::WeekNoSet) -> V {
+    use calendar_types::rrule::WeekNoSetIndex;
     let mut arr = V::Array::new();
     // Positive weeks 1..=53
     for w in 1..=53u8 {
@@ -4400,21 +4399,21 @@ impl<V: ConstructibleJsonValue> IntoJson<V> for RRule {
         // Frequency and freq-dependent by-rules
 
         let (freq_str, by_month_day, by_year_day, by_week_no) = match self.freq {
-            rfc5545_types::rrule::FreqByRules::Secondly(r) => {
+            calendar_types::rrule::FreqByRules::Secondly(r) => {
                 ("secondly", r.by_month_day, r.by_year_day, None)
             }
-            rfc5545_types::rrule::FreqByRules::Minutely(r) => {
+            calendar_types::rrule::FreqByRules::Minutely(r) => {
                 ("minutely", r.by_month_day, r.by_year_day, None)
             }
-            rfc5545_types::rrule::FreqByRules::Hourly(r) => {
+            calendar_types::rrule::FreqByRules::Hourly(r) => {
                 ("hourly", r.by_month_day, r.by_year_day, None)
             }
-            rfc5545_types::rrule::FreqByRules::Daily(r) => ("daily", r.by_month_day, None, None),
-            rfc5545_types::rrule::FreqByRules::Weekly => ("weekly", None, None, None),
-            rfc5545_types::rrule::FreqByRules::Monthly(r) => {
+            calendar_types::rrule::FreqByRules::Daily(r) => ("daily", r.by_month_day, None, None),
+            calendar_types::rrule::FreqByRules::Weekly => ("weekly", None, None, None),
+            calendar_types::rrule::FreqByRules::Monthly(r) => {
                 ("monthly", r.by_month_day, None, None)
             }
-            rfc5545_types::rrule::FreqByRules::Yearly(r) => {
+            calendar_types::rrule::FreqByRules::Yearly(r) => {
                 ("yearly", r.by_month_day, r.by_year_day, r.by_week_no)
             }
         };
@@ -4429,13 +4428,13 @@ impl<V: ConstructibleJsonValue> IntoJson<V> for RRule {
         }
 
         match self.termination {
-            Some(rfc5545_types::rrule::Termination::Count(c)) => {
+            Some(calendar_types::rrule::Termination::Count(c)) => {
                 obj.insert(
                     "count".into(),
                     V::unsigned_int(UnsignedInt::new(c).unwrap()),
                 );
             }
-            Some(rfc5545_types::rrule::Termination::Until(ref u)) => {
+            Some(calendar_types::rrule::Termination::Until(ref u)) => {
                 obj.insert("until".into(), V::string(serialize_date_or_datetime(u)));
             }
             None => {}

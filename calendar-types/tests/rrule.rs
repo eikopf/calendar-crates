@@ -1,15 +1,14 @@
 use std::num::NonZero;
 
-use calendar_types::primitive::Sign;
-use calendar_types::time::{IsoWeek, Month};
-use calendar_types::time::Weekday;
-use rfc5545_types::rrule::{
-    ByRuleBehavior, ByRuleName, Freq, Hour, HourSet, Interval, Minute, MinuteSet, MonthDay,
-    MonthDaySet, MonthDaySetIndex, MonthNum, MonthSet, Second, SecondSet, WeekNoSet, WeekNoSetIndex,
-    YearDayNum,
+use calendar_types::{
+    primitive::Sign,
+    rrule::{
+        ByRuleBehavior, ByRuleName, Freq, HourSet, Interval, MinuteSet, MonthDaySet,
+        MonthDaySetIndex, MonthNum, MonthSet, SecondSet, WeekNoSet, WeekNoSetIndex, WeekdayNum,
+        YearDayNum, weekday_num_set::WeekdayNumSet,
+    },
+    time::{Day, Hour, IsoWeek, Minute, Month, Second, Weekday},
 };
-use rfc5545_types::rrule::weekday_num_set::WeekdayNumSet;
-use rfc5545_types::rrule::WeekdayNum;
 
 // ── behavior_with table ──────────────────────────────────────────
 
@@ -22,15 +21,103 @@ fn behavior_with_table_complete() {
     // RFC 5545 page 44 table: rows = by-rules, columns = frequencies
     // Secondly, Minutely, Hourly, Daily, Weekly, Monthly, Yearly
     let table: &[(ByRuleName, [Option<ByRuleBehavior>; 7])] = &[
-        (ByMonth,    [Some(Limit), Some(Limit), Some(Limit), Some(Limit), Some(Limit), Some(Limit), Some(Expand)]),
-        (ByWeekNo,   [None,        None,        None,        None,        None,        None,        Some(Expand)]),
-        (ByYearDay,  [Some(Limit), Some(Limit), Some(Limit), None,        None,        None,        Some(Expand)]),
-        (ByMonthDay, [Some(Limit), Some(Limit), Some(Limit), Some(Limit), None,        Some(Expand),Some(Expand)]),
-        (ByDay,      [Some(Limit), Some(Limit), Some(Limit), Some(Limit), Some(Expand),Some(Note1), Some(Note2)]),
-        (ByHour,     [Some(Limit), Some(Limit), Some(Limit), Some(Expand),Some(Expand),Some(Expand),Some(Expand)]),
-        (ByMinute,   [Some(Limit), Some(Limit), Some(Expand),Some(Expand),Some(Expand),Some(Expand),Some(Expand)]),
-        (BySecond,   [Some(Limit), Some(Expand),Some(Expand),Some(Expand),Some(Expand),Some(Expand),Some(Expand)]),
-        (BySetPos,   [Some(Limit), Some(Limit), Some(Limit), Some(Limit), Some(Limit), Some(Limit), Some(Limit)]),
+        (
+            ByMonth,
+            [
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Expand),
+            ],
+        ),
+        (ByWeekNo, [None, None, None, None, None, None, Some(Expand)]),
+        (
+            ByYearDay,
+            [
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                None,
+                None,
+                None,
+                Some(Expand),
+            ],
+        ),
+        (
+            ByMonthDay,
+            [
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                None,
+                Some(Expand),
+                Some(Expand),
+            ],
+        ),
+        (
+            ByDay,
+            [
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Expand),
+                Some(Note1),
+                Some(Note2),
+            ],
+        ),
+        (
+            ByHour,
+            [
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Expand),
+                Some(Expand),
+                Some(Expand),
+                Some(Expand),
+            ],
+        ),
+        (
+            ByMinute,
+            [
+                Some(Limit),
+                Some(Limit),
+                Some(Expand),
+                Some(Expand),
+                Some(Expand),
+                Some(Expand),
+                Some(Expand),
+            ],
+        ),
+        (
+            BySecond,
+            [
+                Some(Limit),
+                Some(Expand),
+                Some(Expand),
+                Some(Expand),
+                Some(Expand),
+                Some(Expand),
+                Some(Expand),
+            ],
+        ),
+        (
+            BySetPos,
+            [
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+                Some(Limit),
+            ],
+        ),
     ];
 
     let freqs = [Secondly, Minutely, Hourly, Daily, Weekly, Monthly, Yearly];
@@ -62,21 +149,18 @@ fn year_day_num_invalid_boundaries() {
     assert!(YearDayNum::from_signed_index(Sign::Pos, 367).is_none());
     assert!(YearDayNum::from_signed_index(Sign::Neg, 0).is_none());
     assert!(YearDayNum::from_signed_index(Sign::Neg, 367).is_none());
-    assert!(YearDayNum::from_signed_index(
-        Sign::Pos,
-        u16::MAX,
-    ).is_none());
+    assert!(YearDayNum::from_signed_index(Sign::Pos, u16::MAX,).is_none());
 }
 
 // ── MonthDay boundaries ──────────────────────────────────
 
 #[test]
-fn month_day_from_repr_boundaries() {
-    assert!(MonthDay::from_repr(0).is_none());
-    assert_eq!(MonthDay::from_repr(1), Some(MonthDay::D1));
-    assert_eq!(MonthDay::from_repr(31), Some(MonthDay::D31));
-    assert!(MonthDay::from_repr(32).is_none());
-    assert!(MonthDay::from_repr(255).is_none());
+fn month_day_boundaries() {
+    assert!(Day::new(0).is_err());
+    assert_eq!(Day::new(1), Ok(Day::D01));
+    assert_eq!(Day::new(31), Ok(Day::D31));
+    assert!(Day::new(32).is_err());
+    assert!(Day::new(255).is_err());
 }
 
 // ── MonthDaySet signed index operations ────────────────────
@@ -85,10 +169,10 @@ fn month_day_from_repr_boundaries() {
 fn month_day_set_positive_and_negative() {
     let mut set = MonthDaySet::default();
 
-    let pos_1 = MonthDaySetIndex::from_signed_month_day(Sign::Pos, MonthDay::D1);
-    let pos_31 = MonthDaySetIndex::from_signed_month_day(Sign::Pos, MonthDay::D31);
-    let neg_1 = MonthDaySetIndex::from_signed_month_day(Sign::Neg, MonthDay::D1);
-    let neg_31 = MonthDaySetIndex::from_signed_month_day(Sign::Neg, MonthDay::D31);
+    let pos_1 = MonthDaySetIndex::from_signed_month_day(Sign::Pos, Day::D01);
+    let pos_31 = MonthDaySetIndex::from_signed_month_day(Sign::Pos, Day::D31);
+    let neg_1 = MonthDaySetIndex::from_signed_month_day(Sign::Neg, Day::D01);
+    let neg_31 = MonthDaySetIndex::from_signed_month_day(Sign::Neg, Day::D31);
 
     assert!(!set.get(pos_1));
     assert!(!set.get(pos_31));
@@ -158,10 +242,10 @@ fn interval_zero_impossible() {
 fn second_set_min_max_indices() {
     let mut set = SecondSet::default();
 
-    set.set(Second::S0);
+    set.set(Second::S00);
     set.set(Second::S60);
 
-    assert!(set.get(Second::S0));
+    assert!(set.get(Second::S00));
     assert!(set.get(Second::S60));
     assert!(!set.get(Second::S30));
 }
@@ -183,10 +267,10 @@ fn second_set_full_iteration() {
 fn minute_set_min_max_indices() {
     let mut set = MinuteSet::default();
 
-    set.set(Minute::M0);
+    set.set(Minute::M00);
     set.set(Minute::M59);
 
-    assert!(set.get(Minute::M0));
+    assert!(set.get(Minute::M00));
     assert!(set.get(Minute::M59));
     assert!(!set.get(Minute::M30));
 }
@@ -197,10 +281,10 @@ fn minute_set_min_max_indices() {
 fn hour_set_min_max_indices() {
     let mut set = HourSet::default();
 
-    set.set(Hour::H0);
+    set.set(Hour::H00);
     set.set(Hour::H23);
 
-    assert!(set.get(Hour::H0));
+    assert!(set.get(Hour::H00));
     assert!(set.get(Hour::H23));
     assert!(!set.get(Hour::H12));
 }
@@ -233,24 +317,24 @@ fn month_set_all_months() {
 // ── Second/Minute/Hour from_repr boundaries ──────────────────
 
 #[test]
-fn second_from_repr_boundaries() {
-    assert!(Second::from_repr(0).is_some());
-    assert!(Second::from_repr(60).is_some());
-    assert!(Second::from_repr(61).is_none());
+fn second_boundaries() {
+    assert!(Second::new(0).is_ok());
+    assert!(Second::new(60).is_ok());
+    assert!(Second::new(61).is_err());
 }
 
 #[test]
-fn minute_from_repr_boundaries() {
-    assert!(Minute::from_repr(0).is_some());
-    assert!(Minute::from_repr(59).is_some());
-    assert!(Minute::from_repr(60).is_none());
+fn minute_boundaries() {
+    assert!(Minute::new(0).is_ok());
+    assert!(Minute::new(59).is_ok());
+    assert!(Minute::new(60).is_err());
 }
 
 #[test]
-fn hour_from_repr_boundaries() {
-    assert!(Hour::from_repr(0).is_some());
-    assert!(Hour::from_repr(23).is_some());
-    assert!(Hour::from_repr(24).is_none());
+fn hour_boundaries() {
+    assert!(Hour::new(0).is_ok());
+    assert!(Hour::new(23).is_ok());
+    assert!(Hour::new(24).is_err());
 }
 
 // ── WeekdayNum construction and ordering ─────────────────────────────
@@ -359,7 +443,7 @@ fn second_set_default_all_unset() {
 fn minute_set_default_all_unset() {
     let set = MinuteSet::default();
     for m in Minute::iter() {
-        assert!(!set.get(m.into()));
+        assert!(!set.get(m));
     }
 }
 
@@ -411,7 +495,10 @@ fn month_num_bounds() {
     assert_eq!(MonthNum::leap(0), None);
     assert!(MonthNum::regular(13).is_some());
     assert_eq!(MonthNum::regular(14), None);
-    assert_eq!(MonthNum::regular(12).unwrap().to_gregorian(), Some(Month::Dec));
+    assert_eq!(
+        MonthNum::regular(12).unwrap().to_gregorian(),
+        Some(Month::Dec)
+    );
     assert_eq!(MonthNum::regular(13).unwrap().to_gregorian(), None);
     assert_eq!(MonthNum::leap(5).unwrap().to_gregorian(), None);
 }

@@ -211,3 +211,11 @@ fn month_number_values() {
     assert_eq!(Month::Jan.number().get(), 1);
     assert_eq!(Month::Dec.number().get(), 12);
 }
+
+#[test]
+fn components_of_times_are_iterated_in_order() {
+    assert!(Hour::iter().map(|hour| hour as u8).eq(0..=23));
+    assert!(Minute::iter().map(|minute| minute as u8).eq(0..=59));
+    assert!(Second::iter().map(|second| second as u8).eq(0..=60));
+    assert!(Day::iter().map(|day| day as u8).eq(1..=31));
+}

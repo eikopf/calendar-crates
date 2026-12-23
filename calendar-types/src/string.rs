@@ -1,6 +1,6 @@
 //! String data model types.
 
-use std::str::FromStr;
+use std::{num::NonZero, str::FromStr};
 
 use dizzy::DstNewtype;
 use thiserror::Error;
@@ -151,5 +151,59 @@ impl Uri {
             .split_once(':')
             .expect("a Uri must contain a colon")
             .0
+    }
+}
+
+/// An error indicating that a string is not a valid iCalendar name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InvalidNameError {
+    /// The string was empty.
+    #[error("name must not be empty")]
+    EmptyString,
+    /// A character that is not alphanumeric or hyphen was found.
+    #[error("invalid character {c:?} at byte index {index}")]
+    InvalidChar {
+        /// The byte index of the invalid character.
+        index: usize,
+        /// The invalid character.
+        c: char,
+    },
+}
+
+/// A name in a content line (RFC 5545 §3.1), or any value satisfying the `iana-token` grammar.
+///
+/// The values of this type are non-empty strings whose characters are ASCII alphanumeric or
+/// hyphen (U+002D).
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash, DstNewtype)]
+#[dizzy(invariant = Name::str_is_name, error = InvalidNameError)]
+#[dizzy(constructor = pub new)]
+#[dizzy(getter = pub const as_str)]
+#[dizzy(derive(Debug, CloneBoxed, IntoBoxed))]
+#[repr(transparent)]
+pub struct Name(str);
+
+impl Name {
+    fn str_is_name(s: &str) -> Result<(), InvalidNameError> {
+        if s.is_empty() {
+            return Err(InvalidNameError::EmptyString);
+        }
+        for (index, c) in s.char_indices() {
+            if !c.is_ascii_alphanumeric() && c != '-' {
+                return Err(InvalidNameError::InvalidChar { index, c });
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the length of this name.
+    pub fn len(&self) -> NonZero<usize> {
+        // SAFETY: Name invariant guarantees non-empty
+        unsafe { NonZero::new_unchecked(self.0.len()) }
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }

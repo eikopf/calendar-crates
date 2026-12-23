@@ -4,21 +4,12 @@ A collection of crates for working with calendar data formats, primarily iCalend
 
 ### `calendar-types`
 
-Common types not belonging to a single calendaring RFC. These include
+Types shared by the other crates, independently of how they are written in either format. These include
 
-- Date, time, and duration types based on RFC 3339 (e.g. Year, Hour, Duration, DateTime).
-- String types used by multiple RFCs (e.g. Uid, Uri, LanguageTag).
-- CSS3 color names and IANA token types (e.g. LinkRelation, LocationType).
-- Other common primitives (e.g. Sign).
-
-### `rfc5545-types`
-
-Types specific to iCalendar (RFC 5545). These include
-
-- Recurrence rule types and representations (e.g. RRule, WeekdayNum, MonthDaySet).
-- Efficient bitset types for time components (e.g. SecondSet, MinuteSet, HourSet).
-- Property value types (e.g. status, trigger, period, attachment).
-- String types used by RFC 5545 (e.g. ParamText, Text, Name).
+- Dates, times, durations, and offsets from UTC.
+- Recurrence rules, with efficient sets for their parts.
+- Strings with some restriction on their content (e.g. URIs and language tags).
+- Extensible enumerations.
 
 ### `calico`
 

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, num::NonZero};
 
-use calendar_types::{
+use crate::{
     primitive::Sign,
     time::{IsoWeek, Weekday},
 };

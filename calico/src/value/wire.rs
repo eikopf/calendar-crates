@@ -342,7 +342,7 @@ impl WireValue for Percent {
     }
 }
 
-fn float(input: &mut Folded<'_>) -> PResult<Float> {
+fn float(input: &mut Folded<'_>) -> PResult<f64> {
     let start = *input;
     sign(input);
     let digits = |input: &mut Folded<'_>| -> PResult<()> {

@@ -1,6 +1,6 @@
-//! Compound property value types.
-
-use calendar_types::string::Uri;
+//! Compound values which are specific to iCalendar.
+// The methods derived by `dizzy` are not documented.
+#![allow(missing_docs)]
 
 /// A latitude-longitude pair of geographic coordinates (RFC 5545 §3.8.1.6).
 ///
@@ -8,28 +8,25 @@ use calendar_types::string::Uri;
 /// for the six decimal places specified by RFC 5545 (accuracy to within one meter).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct Geo {
+    /// The latitude in degrees, which is positive to the north of the equator.
     pub lat: f64,
+    /// The longitude in degrees, which is positive to the east of the prime meridian.
     pub lon: f64,
-}
-
-/// An attached object (RFC 5545 §3.8.1.1).
-///
-/// Either a URI reference or inline binary data (base64-encoded on the wire).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Attachment {
-    Uri(Box<Uri>),
-    Binary(Vec<u8>),
 }
 
 /// An error indicating that a string is not a valid FMTTYPE value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidFormatTypeError {
+    /// The string is empty.
     #[error("expected at least one character")]
     EmptyString,
+    /// There is no `/`.
     #[error("missing '/' separator between type and subtype")]
     MissingSlash,
+    /// There is nothing before the `/`.
     #[error("empty type part before '/'")]
     EmptyType,
+    /// There is nothing after the `/`.
     #[error("empty subtype part after '/'")]
     EmptySubtype,
 }
@@ -104,20 +101,4 @@ impl std::fmt::Display for FormatTypeBuf {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
-}
-
-/// A value of the STRUCTURED-DATA property (RFC 9073 §6.6).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StructuredDataValue {
-    Text(String),
-    Binary(Vec<u8>),
-    Uri(Box<Uri>),
-}
-
-/// A value of the STYLED-DESCRIPTION property (RFC 9073 §6.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StyledDescriptionValue {
-    Text(String),
-    Uri(Box<Uri>),
-    Iana { value_type: String, value: String },
 }
