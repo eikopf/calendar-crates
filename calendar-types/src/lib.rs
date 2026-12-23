@@ -6,7 +6,8 @@
 //!
 //! - [`time`]: dates, times, and offsets from UTC.
 //! - [`duration`]: durations, which may be nominal (e.g. a day) or exact (e.g. 24 hours).
-//! - [`rrule`]: recurrence rules.
+//! - [`rrule`]: recurrence rules, and their expansion.
+//! - [`zone`]: time zones, including those defined by a calendar itself.
 //! - [`request_status`]: the outcomes of scheduling requests.
 //! - [`string`]: strings with some restriction on their content, such as URIs.
 //! - [`set`]: enumerations, and [`Token`](set::Token) for those which can be extended.
@@ -28,3 +29,4 @@ pub mod rrule;
 pub mod set;
 pub mod string;
 pub mod time;
+pub mod zone;
