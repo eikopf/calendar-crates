@@ -650,3 +650,85 @@ proptest! {
         prop_assert_eq!(read, values.iter().map(|v| normalize(v)).collect::<Vec<_>>());
     }
 }
+
+// ============================================================================
+// Shared sources
+// ============================================================================
+
+#[cfg(feature = "bytes")]
+mod shared {
+    use bytes::Bytes;
+
+    use super::*;
+
+    #[test]
+    fn values_point_into_the_source() {
+        let source = Bytes::from(event_source("SUMMARY:plain\r\nLOCATION:x\r\n"));
+        let range = source.as_ptr_range();
+        let document = Document::parse_bytes(source).unwrap();
+        // Neither cloning nor detaching a component copies its properties.
+        let event = document.components[0].clone().into_owned();
+        drop(document);
+
+        let summary = event
+            .view::<Event>()
+            .unwrap()
+            .get::<Summary>()
+            .unwrap()
+            .unwrap();
+        let Cow::Borrowed(value) = summary.value else {
+            panic!("the value should not have been copied");
+        };
+        assert_eq!(value, "plain");
+        assert!(range.contains(&value.as_ptr()));
+    }
+
+    #[test]
+    fn documents_outlive_their_scope() {
+        let document = {
+            let source = Bytes::from(event_source("SUMMARY:a\\nb\r\n"));
+            Document::parse_bytes(source).unwrap()
+        };
+        let summary = std::thread::spawn(move || {
+            let event = document.components[0].view::<Event>().unwrap();
+            event.get::<Summary>().unwrap().unwrap().value.into_owned()
+        });
+        assert_eq!(summary.join().unwrap(), "a\nb");
+    }
+
+    #[test]
+    fn modification_does_not_affect_clones() {
+        let source = Bytes::from(event_source("SUMMARY:old\r\n"));
+        let original = Document::parse_bytes(source.clone()).unwrap();
+        let mut modified = original.clone();
+        let mut event = modified.components[0].view_mut::<Event>().unwrap();
+        event.set::<Summary>(&"new".into());
+
+        assert_eq!(original.to_bytes(), source);
+        assert_eq!(modified.to_bytes(), event_source("SUMMARY:new\r\n"));
+    }
+
+    proptest! {
+        /// How a source is stored makes no difference to how it is parsed.
+        #[test]
+        fn storage_is_unobservable(
+            lines in vec(
+                select(vec![
+                    &b"BEGIN:VEVENT\r\nSUMMARY:a\r\n b\r\nEND:VEVENT"[..],
+                    b"BEGIN:X-Odd\nN;P=1:2\nnot a\n\tproperty\nEND:x-odd",
+                    b"BEG\r\n IN: vevent \nBEGIN:VALARM\nEND:VALARM\nEND:VEVENT",
+                    b"SUMMARY:outside",
+                    b"\xFF",
+                    b"BEGIN:VEVENT",
+                    b"END:VEVENT",
+                ]),
+                0..6,
+            ),
+        ) {
+            let source = lines.join(&b"\r\n"[..]);
+            let borrowed = Document::parse(&source);
+            let shared = Document::parse_bytes(Bytes::copy_from_slice(&source));
+            prop_assert_eq!(shared, borrowed);
+        }
+    }
+}

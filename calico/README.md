@@ -92,6 +92,11 @@ siblings. Physical layout is not kept: output always uses CRLF and folds lines a
 lines are dropped, and the properties of a component precede its subcomponents. Lines which cannot
 be placed in any component are reported in `Document::skipped`.
 
+# Features
+
+- `bytes` (off by default): adds `Document::parse_bytes`, which parses a `bytes::Bytes` without copying
+  it. The resulting document shares ownership of the source, and so has no lifetime.
+
 # Scope
 
 `calico` does not check that a document is valid as a whole, e.g. that required properties are

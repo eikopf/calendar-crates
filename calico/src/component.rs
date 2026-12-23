@@ -1,5 +1,7 @@
 //! Kinds of component.
 
+use std::borrow::Cow;
+
 /// A component with a statically known name.
 ///
 /// The properties available in a component are given by implementations of
@@ -24,7 +26,16 @@ macro_rules! components {
         }
 
         $(impl ChildOf<$parent> for $kind {})*
-    )+};
+    )+
+
+        /// Detaches a component name from its source, copying only if it is unusual.
+        pub(crate) fn detach_name(name: Cow<'_, str>) -> Cow<'static, str> {
+            match &*name {
+                $($name => Cow::Borrowed($name),)+
+                _ => Cow::Owned(name.into_owned()),
+            }
+        }
+    };
 }
 
 components! {
