@@ -85,6 +85,33 @@ timestamp such as `DTSTAMP` which is not marked as UTC. These can be read with
 
 What `calico` writes is always strict, although it does not alter properties which you have not.
 
+# Validation
+
+Parsing succeeds for many documents which do not conform to the specifications. There are two ways to
+find out more:
+
+- `Document::validate` returns every violation that it finds, with line numbers. This includes missing
+  properties, unreadable or nonconforming values, and contradictions such as an event which ends
+  before it starts.
+- `View::check` only determines whether a component can be read, i.e. whether its required properties
+  are present and every property known to `calico` has a readable value. If so, it returns a
+  `CheckedView`, which is read in the same way but without the possibility of failure.
+
+```rust
+use calico::{Document, component::Event, property::{Location, Uid}};
+
+let document = Document::parse(b"BEGIN:VEVENT\nUID:1\nDTSTAMP:20260101T000000Z\n\
+    LOCATION:Zurich, Switzerland\nEND:VEVENT\n")?;
+let event = document.components[0].view::<Event>().unwrap();
+
+// The comma should have been escaped, but this does not prevent the event from being read.
+assert_eq!(document.components[0].validate().len(), 1);
+let event = event.check().unwrap();
+assert_eq!(event.require::<Uid>().value.as_str(), "1");
+assert_eq!(event.get::<Location>().unwrap().value, "Zurich, Switzerland");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 # What is preserved
 
 Every property keeps its name, parameters, and value byte for byte, and its position relative to its
@@ -99,8 +126,7 @@ be placed in any component are reported in `Document::skipped`.
 
 # Scope
 
-`calico` does not check that a document is valid as a whole, e.g. that required properties are
-present. Nor does it expand recurrence rules or resolve time zones.
+`calico` does not expand recurrence rules or resolve time zones.
 
 Typed access is provided for the components and properties of
 

@@ -1,7 +1,7 @@
 //! Tests against real-world calendars, which are fetched by `just fetch-ics-fixtures`.
 
 use calico::{
-    Component, Document, Property,
+    Component, Document, Property, ViolationKind,
     component::{self, ComponentKind},
     property::{self, Codec, ManyIn, OnceIn},
     value::Name as NameToken,
@@ -106,6 +106,7 @@ impl Report {
                 copy.view_mut::<C>().unwrap().set::<P>(&reading.value);
                 let copied = copy.view::<C>().unwrap().get::<P>().unwrap().unwrap();
                 self.check(reading.property, &reading.value, &copied.value);
+                self.check_conformance(&copy);
             }
             Err(error) => self.errors.push(error.to_string()),
         }
@@ -132,8 +133,24 @@ impl Report {
                         .unwrap()
                         .unwrap();
                     self.check(reading.property, &reading.value, &copied.value);
+                    self.check_conformance(&copy);
                 }
                 Err(error) => self.errors.push(error.to_string()),
+            }
+        }
+    }
+
+    /// Values should conform once they have been written, whether or not they did originally.
+    fn check_conformance(&mut self, copy: &Component<'_>) {
+        for violation in copy.validate() {
+            if let ViolationKind::NonconformingValue { name }
+            | ViolationKind::WrongValueType { name, .. } = violation.kind
+            {
+                // Things which are not URIs cannot be turned into URIs.
+                assert!(
+                    matches!(name, "ATTACH" | "ORGANIZER" | "ATTENDEE" | "URL" | "TZURL"),
+                    "{violation}"
+                );
             }
         }
     }
@@ -173,9 +190,12 @@ impl Report {
         }
         macro_rules! contents {
             ($($kind:ident {
-                once: $($once:ident),+; $(many: $($many:ident),+;)?
+                required: $($required:ident),+;
+                $(once: $($once:ident),+;)?
+                $(many: $($many:ident),+;)?
             })+) => {$(
-                $(self.once::<component::$kind, property::$once>(component);)+
+                $(self.once::<component::$kind, property::$required>(component);)+
+                $($(self.once::<component::$kind, property::$once>(component);)+)?
                 $($(self.many::<component::$kind, property::$many>(component);)+)?
             )+};
         }
@@ -191,62 +211,70 @@ impl Report {
         }
         contents! {
             Calendar {
-                once: CalScale, Color, LastModified, Method, ProdId, RefreshInterval, Source, Uid, Url,
-                    Version;
-                many: Name, Categories, Description, Image;
+                required: ProdId, Version;
+                once: CalScale, Color, LastModified, Method, RefreshInterval, Source, Uid, Url;
+                many: Categories, Description, Image, Name, StructuredData;
             }
             Event {
-                once: Class, Color, Created, Description, DtEnd, DtStamp, DtStart, Duration, Geo,
-                    LastModified, Location, Organizer, Priority, RecurrenceId, Sequence, Status, Summary,
-                    Transp, Uid, Url;
+                required: DtStamp, Uid;
+                once: Class, Color, Created, Description, DtEnd, DtStart, Duration, Geo, LastModified,
+                    Location, Organizer, Priority, RecurrenceId, Sequence, Status, Summary, Transp, Url;
                 many: Attach, Attendee, Categories, Comment, Conference, Contact, ExDate, ExRule, Image,
                     RDate, RRule, RelatedTo, RequestStatus, Resources, StructuredData, StyledDescription;
             }
             Todo {
-                once: Class, Color, Completed, Created, Description, DtStamp, DtStart, Due, Duration, Geo,
+                required: DtStamp, Uid;
+                once: Class, Color, Completed, Created, Description, DtStart, Due, Duration, Geo,
                     LastModified, Location, Organizer, PercentComplete, Priority, RecurrenceId, Sequence,
-                    Status, Summary, Uid, Url;
+                    Status, Summary, Url;
                 many: Attach, Attendee, Categories, Comment, Conference, Contact, ExDate, ExRule, Image,
                     RDate, RRule, RelatedTo, RequestStatus, Resources, StructuredData, StyledDescription;
             }
             Journal {
-                once: Class, Color, Created, DtStamp, DtStart, LastModified, Organizer, RecurrenceId,
-                    Sequence, Status, Summary, Uid, Url;
+                required: DtStamp, Uid;
+                once: Class, Color, Created, DtStart, LastModified, Organizer, RecurrenceId, Sequence,
+                    Status, Summary, Url;
                 many: Attach, Attendee, Categories, Comment, Contact, Description, ExDate, ExRule, Image,
                     RDate, RRule, RelatedTo, RequestStatus, StructuredData, StyledDescription;
             }
             FreeBusy {
-                once: Contact, DtEnd, DtStamp, DtStart, Organizer, Uid, Url;
+                required: DtStamp, Uid;
+                once: Contact, DtEnd, DtStart, Organizer, Url;
                 many: Attendee, Comment, FreeBusy, RequestStatus, StructuredData, StyledDescription;
             }
             TimeZone {
-                once: LastModified, TzId, TzUrl;
+                required: TzId;
+                once: LastModified, TzUrl;
+                many: StructuredData;
             }
             Standard {
-                once: DtStart, TzOffsetFrom, TzOffsetTo;
-                many: Comment, RDate, RRule, TzName;
+                required: DtStart, TzOffsetFrom, TzOffsetTo;
+                many: Comment, RDate, RRule, StructuredData, TzName;
             }
             Daylight {
-                once: DtStart, TzOffsetFrom, TzOffsetTo;
-                many: Comment, RDate, RRule, TzName;
+                required: DtStart, TzOffsetFrom, TzOffsetTo;
+                many: Comment, RDate, RRule, StructuredData, TzName;
             }
             Alarm {
-                once: Acknowledged, Action, Description, Duration, Proximity, Repeat, Summary, Trigger,
-                    Uid;
-                many: Attach, Attendee, RelatedTo;
+                required: Action, Trigger;
+                once: Acknowledged, Description, Duration, Proximity, Repeat, Summary, Uid;
+                many: Attach, Attendee, RelatedTo, StructuredData, StyledDescription;
             }
             Participant {
-                once: CalendarAddress, Created, Description, DtStamp, Geo, LastModified, ParticipantType,
-                    Priority, Sequence, Status, Summary, Uid, Url;
+                required: ParticipantType, Uid;
+                once: CalendarAddress, Created, Description, DtStamp, Geo, LastModified, Priority,
+                    Sequence, Status, Summary, Url;
                 many: Attach, Categories, Comment, Contact, Location, RelatedTo, RequestStatus, Resources,
                     StructuredData, StyledDescription;
             }
             Location {
-                once: Name, Description, Geo, LocationType, Uid, Url;
+                required: Uid;
+                once: Description, Geo, LocationType, Name;
                 many: StructuredData;
             }
             Resource {
-                once: Name, Description, Geo, ResourceType, Uid;
+                required: Uid;
+                once: Description, Geo, Name, ResourceType;
                 many: StructuredData;
             }
         }
@@ -274,4 +302,38 @@ fn values_survive_being_written() {
         report.errors.len(),
         report.imprecise,
     );
+}
+
+#[test]
+#[ignore]
+fn violations_are_plausible() {
+    let (mut valid, mut readable, mut components) = (0, 0, 0);
+    let mut counts = std::collections::BTreeMap::<String, (usize, String)>::new();
+    let sources = sources();
+    for (name, source) in &sources {
+        let document = Document::parse(source).unwrap();
+        let violations = document.validate();
+        valid += usize::from(violations.is_empty());
+        for calendar in document
+            .components
+            .iter()
+            .filter_map(|c| c.view::<component::Calendar>())
+        {
+            components += 1;
+            readable += usize::from(calendar.check().is_ok());
+        }
+        for violation in violations {
+            let kind = format!("{:?}", violation.kind);
+            let kind = kind.split([' ', '{']).next().unwrap().to_owned();
+            let entry = counts
+                .entry(kind)
+                .or_insert((0, format!("{name}: {violation}")));
+            entry.0 += 1;
+        }
+    }
+    eprintln!("{valid} of {} files are valid", sources.len());
+    eprintln!("{readable} of {components} calendars can be read without errors");
+    for (kind, (count, example)) in counts {
+        eprintln!("{count:6} {kind:22} e.g. {example}");
+    }
 }

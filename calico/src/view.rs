@@ -8,7 +8,8 @@ use crate::{
     document::Component,
     error::{ReadError, ReadErrorKind},
     line::Property,
-    property::{ManyIn, OnceIn, PropertyKind},
+    property::{CheckedIn, ManyIn, OnceIn, PropertyKind, RequiredIn},
+    validate::Violation,
 };
 
 type ValueOf<'t, P> = <<P as PropertyKind>::Codec as Codec>::Value<'t>;
@@ -98,9 +99,84 @@ impl<'t, 'a, C: ComponentKind> View<'t, 'a, C> {
         self.component.components.iter().filter_map(Component::view)
     }
 
-    fn occurrences<P: PropertyKind>(self) -> impl Iterator<Item = &'t Property<'a>> {
+    /// Checks that every property which `calico` defines can be read, and that those which are
+    /// required are present, in this component and all of its subcomponents.
+    ///
+    /// If so, the result can be read without the possibility of failure. Otherwise, returns the
+    /// violations responsible. Violations which do not impede reading are disregarded, and can be
+    /// found with [`Component::validate`].
+    ///
+    /// ```
+    /// use calico::{Document, component::Event, property::{DtStart, Uid}};
+    ///
+    /// let source = b"BEGIN:VEVENT\nUID:1\nDTSTAMP:20260101T000000Z\nEND:VEVENT\n";
+    /// let document = Document::parse(source)?;
+    /// let event = document.components[0].view::<Event>().unwrap().check().unwrap();
+    ///
+    /// assert_eq!(event.require::<Uid>().value.as_str(), "1");
+    /// assert_eq!(event.get::<DtStart>(), None);
+    /// # Ok::<(), calico::StructureError>(())
+    /// ```
+    pub fn check(self) -> Result<CheckedView<'t, 'a, C>, Vec<Violation>> {
+        let mut violations = self.component.validate();
+        violations.retain(|violation| violation.kind.impedes_reading());
+        match violations.is_empty() {
+            true => Ok(CheckedView(self)),
+            false => Err(violations),
+        }
+    }
+
+    pub(crate) fn occurrences<P: PropertyKind>(self) -> impl Iterator<Item = &'t Property<'a>> {
         let properties = self.component.properties.iter();
         properties.filter(|property| property.is_named(P::NAME))
+    }
+}
+
+/// Typed access to a component whose properties are all known to be readable.
+///
+/// This is obtained from [`View::check`].
+#[derive(Debug)]
+pub struct CheckedView<'t, 'a, C>(
+    // INVARIANT: validating the component yields no violations which impede reading
+    View<'t, 'a, C>,
+);
+
+impl<C> Clone for CheckedView<'_, '_, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C> Copy for CheckedView<'_, '_, C> {}
+
+const CHECKED: &str = "the component has been checked";
+
+impl<'t, 'a, C: ComponentKind> CheckedView<'t, 'a, C> {
+    /// The underlying view, for access to properties which are not covered by the check.
+    pub fn view(self) -> View<'t, 'a, C> {
+        self.0
+    }
+
+    /// Reads a property which is always present.
+    pub fn require<P: RequiredIn<C>>(self) -> Reading<'t, 'a, ValueOf<'t, P>> {
+        self.get::<P>().expect(CHECKED)
+    }
+
+    /// Like [`View::get`], but cannot fail.
+    pub fn get<P: OnceIn<C> + CheckedIn<C>>(self) -> Option<Reading<'t, 'a, ValueOf<'t, P>>> {
+        self.0.get::<P>().expect(CHECKED)
+    }
+
+    /// Like [`View::get_all`], but cannot fail.
+    pub fn get_all<P: ManyIn<C> + CheckedIn<C>>(
+        self,
+    ) -> impl Iterator<Item = Reading<'t, 'a, ValueOf<'t, P>>> {
+        self.0.get_all::<P>().map(|reading| reading.expect(CHECKED))
+    }
+
+    /// Iterates over the subcomponents of kind `D`, which have been checked too.
+    pub fn children<D: ChildOf<C>>(self) -> impl Iterator<Item = CheckedView<'t, 'a, D>> {
+        self.0.children().map(CheckedView)
     }
 }
 

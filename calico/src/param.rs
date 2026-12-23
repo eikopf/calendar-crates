@@ -46,6 +46,9 @@ pub trait ParamCodec {
     type Value<'t>;
 
     #[doc(hidden)]
+    const IS_LIST: bool;
+
+    #[doc(hidden)]
     fn read(param: Param<'_>) -> Result<Self::Value<'_>, ReadErrorKind>;
 
     #[doc(hidden)]
@@ -73,6 +76,8 @@ const SYNTAX_ERROR: ReadErrorKind = ReadErrorKind::Syntax { offset: 0 };
 impl<C: ItemCodec> ParamCodec for C {
     type Value<'t> = C::Value<'t>;
 
+    const IS_LIST: bool = false;
+
     fn read(param: Param<'_>) -> Result<Self::Value<'_>, ReadErrorKind> {
         C::decode(param.text()?).ok_or(SYNTAX_ERROR)
     }
@@ -88,6 +93,8 @@ pub struct List<C>(PhantomData<C>);
 
 impl<C: ItemCodec> ParamCodec for List<C> {
     type Value<'t> = Vec<C::Value<'t>>;
+
+    const IS_LIST: bool = true;
 
     fn read(param: Param<'_>) -> Result<Self::Value<'_>, ReadErrorKind> {
         param
@@ -241,7 +248,23 @@ macro_rules! params {
             const NAME: &'static str = $name;
             type Codec = $codec;
         }
-    )+};
+    )+
+
+        /// Checks a parameter if it is known, returning whether its value conforms to the grammar.
+        pub(crate) fn check(
+            param: Param<'_>,
+        ) -> Option<(&'static str, Result<bool, ReadErrorKind>)> {
+            fn check<C: ParamCodec>(param: Param<'_>) -> Result<bool, ReadErrorKind> {
+                C::read(param)?;
+                Ok(C::IS_LIST || param.values().count() == 1)
+            }
+
+            $(if param.is_named($name) {
+                return Some(($name, check::<$codec>(param)));
+            })+
+            None
+        }
+    };
 }
 
 params! {

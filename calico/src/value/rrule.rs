@@ -252,6 +252,12 @@ impl Parts {
 }
 
 impl WireValue for RRule {
+    const VALUE_TYPE: &'static str = "RECUR";
+
+    fn is_strict(text: &str) -> bool {
+        !text.ends_with(';')
+    }
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         let mut parts = Parts::default();
         loop {

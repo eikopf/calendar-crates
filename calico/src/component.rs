@@ -28,6 +28,14 @@ macro_rules! components {
         $(impl ChildOf<$parent> for $kind {})*
     )+
 
+        /// Returns the components in which `name` may occur, or `None` if it is unknown.
+        pub(crate) fn parents_of(name: &str) -> Option<&'static [&'static str]> {
+            $(if name.eq_ignore_ascii_case($name) {
+                return Some(&[$($parent::NAME),*]);
+            })+
+            None
+        }
+
         /// Detaches a component name from its source, copying only if it is unusual.
         pub(crate) fn detach_name(name: Cow<'_, str>) -> Cow<'static, str> {
             match &*name {
