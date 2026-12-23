@@ -54,8 +54,9 @@
 //! # Scope
 //!
 //! This crate covers the JSCalendar **data model** and **JSON conversion** only.
-//! It does not provide recurrence expansion, IANA time zone resolution, or
-//! iCalendar (RFC 5545) conversion.
+//! It does not determine when objects take place, resolve IANA time zones, or convert to and from
+//! iCalendar (RFC 5545). Recurrence rules can however be expanded by themselves, using
+//! [`RRule::occurrences`](model::rrule::RRule::occurrences).
 //!
 //! # Modules
 //!

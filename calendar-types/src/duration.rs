@@ -10,7 +10,9 @@ use crate::{
 /// An unsigned length of time (RFC 8984 §1.4.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Duration {
+    /// A duration in terms of weeks and days, whose exact length depends on when it starts.
     Nominal(NominalDuration),
+    /// A duration in terms of hours, minutes, and seconds.
     Exact(ExactDuration),
 }
 
