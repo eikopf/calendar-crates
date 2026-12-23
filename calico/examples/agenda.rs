@@ -8,7 +8,7 @@ use std::{error::Error, process::ExitCode};
 
 use calico::{
     Document, InstanceTime,
-    component::{Calendar, Event},
+    component::Event,
     property::{Status, Summary},
     value::{self, Month, Utc, Year},
 };
@@ -39,11 +39,7 @@ fn print_agenda(path: &str, year: &str, month: &str) -> Result<(), Box<dyn Error
     let document = Document::parse(&source)?;
 
     let mut entries = Vec::new();
-    for calendar in document
-        .components
-        .iter()
-        .filter_map(|component| component.view::<Calendar>())
-    {
+    for calendar in document.calendars() {
         let zones = calendar.time_zones();
         for series in calendar.series::<Event>() {
             let instances = match series.instances(|tz_id| zones.get(tz_id)) {

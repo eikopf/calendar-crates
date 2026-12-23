@@ -3,10 +3,10 @@
 use std::{borrow::Cow, num::NonZeroUsize};
 
 use crate::{
-    component::{self, ComponentKind},
+    component::{self, Calendar, ComponentKind},
     error::{LineError, StructureError, StructureErrorKind},
     fold::Folded,
-    line::{self, Lines, Property},
+    line::{self, Lines, Property, is_name},
     storage::Storage,
     value::Name,
     view::{View, ViewMut},
@@ -71,6 +71,11 @@ pub enum SkipReason {
 }
 
 impl<'a> Document<'a> {
+    /// Iterates over the calendars, which are usually the only components at this level.
+    pub fn calendars(&self) -> impl Iterator<Item = View<'_, 'a, Calendar>> {
+        self.components.iter().filter_map(Component::view)
+    }
+
     /// Parses a source, failing only if its components are not properly nested.
     ///
     /// The source need not be valid UTF-8; encoding is checked when individual values are read.
@@ -201,7 +206,24 @@ fn component_name(line: Storage<'_>) -> Cow<'_, str> {
 }
 
 impl<'a> Component<'a> {
-    /// Creates an empty component.
+    /// Creates an empty component of kind `C`.
+    ///
+    /// ```
+    /// use calico::{Component, component::Event, property::Summary};
+    ///
+    /// let mut event = Component::of::<Event>();
+    /// event.view_mut::<Event>().unwrap().set::<Summary>(&"Lunch".into());
+    /// assert_eq!(event.name(), "VEVENT");
+    /// ```
+    pub fn of<C: ComponentKind>() -> Self {
+        const { assert!(is_name(C::NAME), "invalid component name") }
+
+        Self::from_name(Cow::Borrowed(C::NAME))
+    }
+
+    /// Creates an empty component whose name need not be known at compile time.
+    ///
+    /// Where the name is known, prefer [`Component::of`].
     pub fn new(name: &Name) -> Self {
         Self::from_name(name.as_str().to_owned().into())
     }

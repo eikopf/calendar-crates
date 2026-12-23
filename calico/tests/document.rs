@@ -26,7 +26,7 @@ fn event_source(lines: &str) -> Vec<u8> {
 }
 
 fn new_event() -> Component<'static> {
-    Component::new(NameToken::new("VEVENT").unwrap())
+    Component::of::<Event>()
 }
 
 /// Serializes a component and checks that it is read back unchanged.
@@ -306,7 +306,7 @@ fn value_types_are_declared_when_required() {
         P: OnceIn<C>,
         for<'t> <P::Codec as Codec>::Value<'t>: std::fmt::Debug,
     {
-        let mut component = Component::new(NameToken::new(C::NAME).unwrap());
+        let mut component = Component::of::<C>();
         component.view_mut::<C>().unwrap().set::<P>(&value);
         let (value, component) = (format!("{value:?}"), reparse(component));
         assert_eq!(
@@ -648,6 +648,190 @@ proptest! {
         prop_assert_eq!(read.name(), param.as_str());
         let read: Vec<_> = read.values().map(Result::unwrap).collect();
         prop_assert_eq!(read, values.iter().map(|v| normalize(v)).collect::<Vec<_>>());
+    }
+}
+
+// ============================================================================
+// Updates
+// ============================================================================
+
+/// Updates the only property of an event, returning the resulting line.
+fn update<P: OnceIn<Event>>(
+    line: &str,
+    update: impl FnOnce(&mut <P::Codec as Codec>::Value<'_>),
+) -> String {
+    let source = event_source(&format!("{line}\r\n"));
+    let mut document = Document::parse(&source).unwrap();
+    let mut event = document.components[0].view_mut::<Event>().unwrap();
+    event
+        .update::<P>(update)
+        .unwrap()
+        .expect("the property is present");
+    let written = String::from_utf8(document.to_bytes())
+        .unwrap()
+        .replace("\r\n ", "");
+    written.lines().nth(1).unwrap().to_owned()
+}
+
+#[test]
+fn updates_keep_parameters_which_still_apply() {
+    let utc = DateTime {
+        date: date!(2026; 1; 5),
+        time: time!(12;0;0),
+        marker: TimeFormat::Utc,
+    };
+    let local = DateTime {
+        marker: TimeFormat::Local,
+        ..utc
+    };
+    let start = "DTSTART;X-A=1;TZID=Zurich;X-B=\"a;b\":20260101T090000";
+
+    let set = |line: &str, value: DateTimeOrDate| update::<DtStart>(line, |start| *start = value);
+    assert_eq!(
+        set(start, DateTimeOrDate::DateTime(local)),
+        "DTSTART;X-A=1;TZID=Zurich;X-B=\"a;b\":20260105T120000"
+    );
+    // Neither dates nor times in UTC are relative to a time zone.
+    assert_eq!(
+        set(start, DateTimeOrDate::DateTime(utc)),
+        "DTSTART;X-A=1;X-B=\"a;b\":20260105T120000Z"
+    );
+    let date = "DTSTART;X-A=1;X-B=\"a;b\";VALUE=DATE:20260105";
+    assert_eq!(set(start, DateTimeOrDate::Date(date!(2026; 1; 5))), date);
+    assert_eq!(
+        set(date, DateTimeOrDate::DateTime(local)),
+        "DTSTART;X-A=1;X-B=\"a;b\":20260105T120000"
+    );
+}
+
+#[test]
+fn updates_correct_the_declared_type() {
+    let time = |value: &mut DateTimeOrDate| {
+        if let DateTimeOrDate::DateTime(time) = value {
+            *time = time.add_seconds(1);
+        }
+    };
+    // This is redundant, but true.
+    assert_eq!(
+        update::<DtStart>("DTSTART;VALUE=date-time:20260101T090000", time),
+        "DTSTART;VALUE=date-time:20260101T090001"
+    );
+    // It is replaced once it no longer is.
+    let date = |start: &mut DateTimeOrDate| *start = DateTimeOrDate::Date(date!(2026; 1; 5));
+    assert_eq!(
+        update::<DtStart>("DTSTART;VALUE=DATE-TIME:20260101T090000", date),
+        "DTSTART;VALUE=DATE:20260105"
+    );
+    assert_eq!(
+        update::<DtStart>("DTSTART;VALUE=DATE:20260101T090000", time),
+        "DTSTART:20260101T090001"
+    );
+}
+
+#[test]
+fn updates_of_text() {
+    let line = "SUMMARY;LANGUAGE=en;ALTREP=\"cid:x\":Lunch";
+    let updated = update::<Summary>(line, |summary| summary.to_mut().push_str(", late"));
+    assert_eq!(
+        updated,
+        "SUMMARY;LANGUAGE=en;ALTREP=\"cid:x\":Lunch\\, late"
+    );
+}
+
+#[test]
+fn updates_of_triggers() {
+    let source = b"BEGIN:VALARM\r\nTRIGGER;RELATED=END;X-A=1:-PT5M\r\nEND:VALARM\r\n";
+    let mut document = Document::parse(source).unwrap();
+    let mut alarm = document.components[0].view_mut::<Alarm>().unwrap();
+    let time = DateTime {
+        date: date!(2026; 1; 5),
+        time: time!(12;0;0),
+        marker: Utc,
+    };
+    let trigger = alarm.update::<Trigger>(|trigger| *trigger = TriggerValue::DateTime(time));
+    let trigger = trigger.unwrap().unwrap();
+    assert_eq!(
+        format!("{trigger:?}"),
+        r#"Property("TRIGGER;X-A=1;VALUE=DATE-TIME:20260105T120000Z")"#
+    );
+}
+
+#[test]
+fn updates_require_a_readable_property() {
+    let source = event_source("DTSTART:soon\r\n");
+    let mut document = Document::parse(&source).unwrap();
+    let mut event = document.components[0].view_mut::<Event>().unwrap();
+    assert_eq!(event.update::<Summary>(|_| unreachable!()), Ok(None));
+    let error = event.update::<DtStart>(|_| unreachable!()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "line 2: invalid DTSTART: unexpected input at byte 0 of the value"
+    );
+    assert_eq!(document.to_bytes(), source);
+}
+
+#[test]
+fn updates_apply_to_the_property_which_is_read() {
+    let source = event_source("SUMMARY:a\r\nUID:1\r\nSUMMARY:b\r\n");
+    let mut document = Document::parse(&source).unwrap();
+    let mut event = document.components[0].view_mut::<Event>().unwrap();
+    event
+        .update::<Summary>(|summary| *summary = "c".into())
+        .unwrap();
+    assert_eq!(
+        document.to_bytes(),
+        event_source("SUMMARY:c\r\nUID:1\r\nSUMMARY:b\r\n")
+    );
+}
+
+#[test]
+fn calendars_are_found_among_other_components() {
+    let source = b"BEGIN:VEVENT\nEND:VEVENT\nBEGIN:vcalendar\nEND:vcalendar\nBEGIN:VCALENDAR\nEND:VCALENDAR\n";
+    let document = Document::parse(source).unwrap();
+    let names: Vec<_> = document
+        .calendars()
+        .map(|calendar| calendar.component().name())
+        .collect();
+    assert_eq!(names, ["vcalendar", "VCALENDAR"]);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..Default::default() })]
+
+    /// An update without an effect changes nothing, however unusually the property is written.
+    #[test]
+    fn updates_without_an_effect_change_nothing(
+        params in "(;[A-Z]{1,3}=[a-z\":,^ ]{0,5}|;VALUE=(DATE|TEXT|DATE-TIME)|;TZID=x|;ENCODING=8BIT){0,4}",
+        time in "(2026010[1-9](T09000[0-9]Z?)?)",
+        text in "[ab\\\\;,n é]{0,20}",
+    ) {
+        let source = event_source(&format!("DTSTART{params}:{time}\r\nsummary{params}:{text}\r\n"));
+        let mut document = Document::parse(&source).unwrap();
+        let before = document.clone();
+        let mut event = document.components[0].view_mut::<Event>().unwrap();
+        // An unbalanced quote may extend over the value, in which case it cannot be read.
+        let _ = event.update::<DtStart>(|_| {});
+        let _ = event.update::<Summary>(|_| {});
+        prop_assert_eq!(document, before);
+    }
+
+    /// The new value is read back, and unrelated parameters are kept.
+    #[test]
+    fn updates_take_effect(
+        param in any_text(),
+        old in any_text(),
+        new in any_text(),
+    ) {
+        let mut event = new_event();
+        let mut view = event.view_mut::<Event>().unwrap();
+        view.set::<Summary>(&old.into()).set_param::<CommonName>(&param.as_str().into());
+        let before = view.as_view().component().properties[0].param::<CommonName>().unwrap().unwrap().into_owned();
+        view.update::<Summary>(|summary| *summary = new.clone().into()).unwrap();
+
+        let event = reparse(event);
+        let summary = event.view::<Event>().unwrap().get::<Summary>().unwrap().unwrap();
+        prop_assert_eq!(summary.value, new.replace("\r\n", "\n").replace('\r', "\n"));
+        prop_assert_eq!(summary.property.param::<CommonName>().unwrap().unwrap(), before);
     }
 }
 

@@ -202,8 +202,9 @@ impl<'t, 'a, C: ComponentKind> ViewMut<'t, 'a, C> {
 
     /// Sets a property which occurs at most once, returning it so that parameters can be added.
     ///
-    /// Any previous occurrences are removed along with their parameters. The new property takes
-    /// the position of the first.
+    /// Any previous occurrences are removed along with their parameters, including `TZID`. The new
+    /// property takes the position of the first. To keep the parameters, use
+    /// [`update`](Self::update).
     pub fn set<P: OnceIn<C>>(&mut self, value: &ValueOf<'_, P>) -> &mut Property<'a> {
         let properties = &mut self.component.properties;
         let index = properties
@@ -213,6 +214,43 @@ impl<'t, 'a, C: ComponentKind> ViewMut<'t, 'a, C> {
         properties.retain(|property| !property.is_named(P::NAME));
         properties.insert(index, codec::write::<P>(value));
         &mut properties[index]
+    }
+
+    /// Modifies the value of a property, returning the property unless it is absent. If it is
+    /// repeated, only the first occurrence is modified.
+    ///
+    /// Unlike with [`set`](Self::set), its parameters are kept, other than those which contradict the
+    /// new value. For example, `VALUE` is corrected if a time becomes a date, and `TZID` is removed.
+    /// If the value remains the same, then nothing is changed at all.
+    ///
+    /// ```
+    /// use calico::{Document, component::Event, property::DtStart, value::DateTimeOrDate};
+    ///
+    /// let source = b"BEGIN:VEVENT\r\nDTSTART;TZID=Zurich:20260105T120000\r\nEND:VEVENT\r\n";
+    /// let mut document = Document::parse(source)?;
+    /// let mut event = document.components[0].view_mut::<Event>().unwrap();
+    /// event.update::<DtStart>(|start| {
+    ///     if let DateTimeOrDate::DateTime(time) = start {
+    ///         *time = time.add_seconds(30 * 60);
+    ///     }
+    /// })?;
+    ///
+    /// let output = String::from_utf8(document.to_bytes())?;
+    /// assert!(output.contains("DTSTART;TZID=Zurich:20260105T123000\r\n"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn update<P: OnceIn<C>>(
+        &mut self,
+        update: impl FnOnce(&mut ValueOf<'_, P>),
+    ) -> Result<Option<&mut Property<'a>>, ReadError> {
+        let mut properties = self.component.properties.iter_mut();
+        let Some(property) = properties.find(|property| property.is_named(P::NAME)) else {
+            return Ok(None);
+        };
+        match property.update::<P::Codec>(P::EXPLICIT_VALUE_TYPE, update) {
+            Ok(()) => Ok(Some(property)),
+            Err(kind) => Err(ReadError::new(P::NAME, property, kind)),
+        }
     }
 
     /// Appends an occurrence of a property, returning it so that parameters can be added.

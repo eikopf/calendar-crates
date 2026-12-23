@@ -533,7 +533,7 @@ proptest! {
     /// Text and URIs are always written in accordance with the grammar.
     #[test]
     fn written_text_conforms(text in "[ab\r\n\t\"^,;:=\\\\é ]{0,60}") {
-        let mut component = Component::new(NameToken::new("VEVENT").unwrap());
+        let mut component = Component::of::<Event>();
         let mut event = component.view_mut::<Event>().unwrap();
         event.set::<Summary>(&text.as_str().into());
         let attendee = std::borrow::Cow::Borrowed(calico::value::Uri::new("mailto:a"));
@@ -547,7 +547,7 @@ proptest! {
 
 #[test]
 fn written_values_declare_their_types() {
-    let mut component = Component::new(NameToken::new("VEVENT").unwrap());
+    let mut component = Component::of::<Event>();
     let mut event = component.view_mut::<Event>().unwrap();
     let date_time = DateTime {
         date: date!(2020;1;1),

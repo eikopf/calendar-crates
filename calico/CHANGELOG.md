@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1
+
+### Added
+
+- `ViewMut::update` modifies the value of a property and keeps its parameters. By contrast, `set`
+  replaces the entire property, so setting a `DTSTART` to its own value removes its time zone.
+- `Component::of` creates a component of a known kind, e.g. `Component::of::<Event>()`.
+- `Document::calendars` iterates over the calendars of a document.
+
 ## 0.6.0
 
 This is effectively a new crate. Documents are now kept as a tree of components and uninterpreted

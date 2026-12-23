@@ -33,7 +33,7 @@ let source = b"BEGIN:VCALENDAR\r\n\
     END:VCALENDAR\r\n";
 
 let mut document = Document::parse(source)?;
-let calendar = document.components[0].view::<Calendar>().unwrap();
+let calendar = document.calendars().next().unwrap();
 let event = calendar.children::<Event>().next().unwrap();
 
 assert_eq!(event.get::<Summary>()?.unwrap().value, "New Year");
@@ -66,6 +66,9 @@ requires `P` to occur at most once in a `VEVENT`, and `event.get_all::<P>()` req
 repeated. Both properties and parameters can be defined outside of this crate, and those whose names
 are only known at runtime can be created with `Property::new` and read with `Property::read_as`.
 
+`set` replaces an entire property, including its parameters. To modify a value but keep the likes of
+`TZID` and `LANGUAGE`, use `event.update::<P>(|value| …)` instead.
+
 # When events take place
 
 `View::series` groups the components which describe the same event, and `Series::instances` iterates
@@ -86,7 +89,7 @@ END:VEVENT
 END:VCALENDAR
 ";
 let document = Document::parse(source)?;
-let calendar = document.components[0].view::<Calendar>().unwrap();
+let calendar = document.calendars().next().unwrap();
 let zones = calendar.time_zones();
 
 for series in calendar.series::<Event>() {

@@ -4,7 +4,6 @@ use calico::{
     Component, Document, Level, Property, ViolationKind,
     component::{self, ComponentKind},
     property::{self, Codec, ManyIn, OnceIn},
-    value::Name as NameToken,
 };
 
 /// Splits a source into its logical lines, independently of the implementation.
@@ -102,7 +101,7 @@ impl Report {
         match view.get::<P>() {
             Ok(None) => {}
             Ok(Some(reading)) => {
-                let mut copy = Component::new(NameToken::new(C::NAME).unwrap());
+                let mut copy = Component::of::<C>();
                 copy.view_mut::<C>().unwrap().set::<P>(&reading.value);
                 let copied = copy.view::<C>().unwrap().get::<P>().unwrap().unwrap();
                 self.check(reading.property, &reading.value, &copied.value);
@@ -123,7 +122,7 @@ impl Report {
         {
             match reading {
                 Ok(reading) => {
-                    let mut copy = Component::new(NameToken::new(C::NAME).unwrap());
+                    let mut copy = Component::of::<C>();
                     copy.view_mut::<C>().unwrap().push::<P>(&reading.value);
                     let copied = copy
                         .view::<C>()
