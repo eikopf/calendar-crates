@@ -918,3 +918,18 @@ fn starts_should_match_recurrence_rules() {
         &[],
     );
 }
+
+/// Properties which the grammar of a component omits, but are nevertheless permitted.
+#[test]
+fn omissions_from_the_grammar() {
+    // Erratum 7381 of RFC 9073.
+    check_event(
+        "BEGIN:VLOCATION\nUID:1\nURL:geo:40.443,-79.945\nEND:VLOCATION",
+        &[],
+    );
+    // RFC 5545, section 3.8.5.1. Erratum 8398 reports that this contradicts the grammar.
+    let zone = "BEGIN:VTIMEZONE\nTZID:x\nBEGIN:STANDARD\nDTSTART:20200101T000000\n\
+        TZOFFSETFROM:+0100\nTZOFFSETTO:+0000\nRRULE:FREQ=YEARLY\nEXDATE:20210101T000000\n\
+        END:STANDARD\nEND:VTIMEZONE";
+    assert_eq!(validate(zone), Vec::<String>::new());
+}
