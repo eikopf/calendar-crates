@@ -877,3 +877,59 @@ fn order_and_calendar_system_of_recurrence_rules() {
     check_event("RRULE:FREQ=YEARLY;SKIP=FORWARD;RSCALE=CHINESE", &[]);
     check_event("RRULE:FREQ=YEARLY;SKIP=FORWARD", nonconforming);
 }
+
+#[test]
+fn starts_should_match_recurrence_rules() {
+    let check = |start: &str, rule: &str, expected: &[(Level, &str)]| {
+        check_all("VTODO", &format!("DTSTART{start}\nRRULE:{rule}"), expected);
+    };
+    let unsynchronized = (Should, "DTSTART should be an occurrence of the RRULE");
+    let futile = (
+        Should,
+        "DTSTART should be an occurrence of the RRULE, which has none",
+    );
+    // January 1st 2020 was a Wednesday.
+    check(":20200101T000000", "FREQ=WEEKLY;BYDAY=WE", &[]);
+    check(
+        ":20200101T000000",
+        "FREQ=WEEKLY;BYDAY=TH",
+        &[unsynchronized],
+    );
+    check(";VALUE=DATE:20200101", "FREQ=MONTHLY;BYDAY=1WE", &[]);
+    check(
+        ";VALUE=DATE:20200101",
+        "FREQ=MONTHLY;BYDAY=2WE",
+        &[unsynchronized],
+    );
+    check(
+        ":20200101T000000",
+        "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30",
+        &[futile],
+    );
+    // The end can only be compared with the start given the time zone, but is not needed.
+    check(
+        ";TZID=/x:20200101T000000",
+        "FREQ=DAILY;UNTIL=20200301T000000Z",
+        &[],
+    );
+    check(
+        ":20200101T000000",
+        "RSCALE=CHINESE;FREQ=YEARLY;BYMONTH=5",
+        &[],
+    );
+}
+
+/// Properties which the grammar of a component omits, but are nevertheless permitted.
+#[test]
+fn omissions_from_the_grammar() {
+    // Erratum 7381 of RFC 9073.
+    check_event(
+        "BEGIN:VLOCATION\nUID:1\nURL:geo:40.443,-79.945\nEND:VLOCATION",
+        &[],
+    );
+    // RFC 5545, section 3.8.5.1. Erratum 8398 reports that this contradicts the grammar.
+    let zone = "BEGIN:VTIMEZONE\nTZID:x\nBEGIN:STANDARD\nDTSTART:20200101T000000\n\
+        TZOFFSETFROM:+0100\nTZOFFSETTO:+0000\nRRULE:FREQ=YEARLY\nEXDATE:20210101T000000\n\
+        END:STANDARD\nEND:VTIMEZONE";
+    assert_eq!(validate(zone), Vec::<String>::new());
+}

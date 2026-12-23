@@ -292,11 +292,11 @@ contents! {
     }
     Standard {
         required: DtStart, TzOffsetFrom, TzOffsetTo;
-        many: Comment, RDate, RRule, StructuredData, TzName;
+        many: Comment, ExDate, RDate, RRule, StructuredData, TzName;
     }
     Daylight {
         required: DtStart, TzOffsetFrom, TzOffsetTo;
-        many: Comment, RDate, RRule, StructuredData, TzName;
+        many: Comment, ExDate, RDate, RRule, StructuredData, TzName;
     }
     Alarm {
         required: Action, Trigger;
@@ -312,7 +312,7 @@ contents! {
     }
     Location {
         required: Uid;
-        once: Description, Geo, LocationType, Name;
+        once: Description, Geo, LocationType, Name, Url;
         many: StructuredData;
     }
     Resource {

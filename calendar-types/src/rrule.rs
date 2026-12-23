@@ -13,7 +13,10 @@ use crate::{
 // TODO: implement another mixed representation set module for
 // year_day_num
 
+mod expansion;
 pub mod weekday_num_set;
+
+pub use expansion::{Dates, ExpansionError, Occurrences};
 
 /// A recurrence rule (RFC 5545 §3.3.10).
 #[derive(Debug, Clone, PartialEq, Eq)]

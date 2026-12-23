@@ -127,7 +127,9 @@ be placed in any component are reported in `Document::skipped`.
 
 # Scope
 
-`calico` does not expand recurrence rules or resolve time zones.
+Recurrence rules can be expanded into local dates and times with
+`calico::value::recurrence::RRule::occurrences`. However, `calico` does not yet combine these with
+other properties such as `EXDATE`, nor does it resolve time zones.
 
 Typed access is provided for the components and properties of
 
