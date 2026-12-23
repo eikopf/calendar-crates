@@ -201,7 +201,7 @@ impl View<'_, '_, Calendar> {
     /// END:VCALENDAR
     /// ";
     /// let document = Document::parse(source)?;
-    /// let calendar = document.components[0].view::<Calendar>().unwrap();
+    /// let calendar = document.calendars().next().unwrap();
     /// let violations = calendar.validate_message();
     /// assert_eq!(violations.len(), 1);
     /// assert_eq!(violations[0].to_string(), "line 3: VEVENT: ATTENDEE is missing");

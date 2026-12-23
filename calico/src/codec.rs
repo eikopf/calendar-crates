@@ -86,6 +86,12 @@ pub trait Codec: sealed::Sealed {
 
     #[doc(hidden)]
     fn write(value: &Self::Value<'_>) -> Encoded;
+
+    /// Returns the parameters which have no meaning in combination with a value.
+    #[doc(hidden)]
+    fn inapplicable_params(_value: &Self::Value<'_>) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// A codec which can represent some invalid values faithfully, using a less precise type.
@@ -390,6 +396,13 @@ impl<T: WireValue> Codec for Wire<T> {
     }
 }
 
+/// The parameters which do not apply to dates, nor to times in UTC (RFC 5545 §3.2.19).
+const NO_ZONE: &[&str] = &["TZID"];
+
+fn is_local(time: &DateTime<TimeFormat>) -> bool {
+    time.marker == TimeFormat::Local
+}
+
 /// A date-time which must be in UTC, marking the moment at which something happened.
 ///
 /// Timestamps which are not marked as UTC can be read leniently. If the result is
@@ -410,6 +423,10 @@ impl Codec for Timestamp {
 
     fn write(value: &Self::Value<'_>) -> Encoded {
         Encoded::wire(value)
+    }
+
+    fn inapplicable_params(_value: &Self::Value<'_>) -> &'static [&'static str] {
+        NO_ZONE
     }
 }
 
@@ -440,6 +457,13 @@ impl Codec for DateOrDateTime {
         match value {
             DateTimeOrDate::DateTime(_) => encoded,
             DateTimeOrDate::Date(_) => encoded.typed("DATE"),
+        }
+    }
+
+    fn inapplicable_params(value: &Self::Value<'_>) -> &'static [&'static str] {
+        match value {
+            DateTimeOrDate::DateTime(time) if time.marker == TimeFormat::Local => &[],
+            _ => NO_ZONE,
         }
     }
 }
@@ -473,6 +497,13 @@ impl Codec for ExDates {
         match value {
             ExDateSeq::DateTime(date_times) => Encoded::wire(date_times),
             ExDateSeq::Date(dates) => Encoded::wire(dates).typed("DATE"),
+        }
+    }
+
+    fn inapplicable_params(value: &Self::Value<'_>) -> &'static [&'static str] {
+        match value {
+            ExDateSeq::DateTime(times) if times.iter().any(is_local) => &[],
+            _ => NO_ZONE,
         }
     }
 }
@@ -510,6 +541,19 @@ impl Codec for RDates {
             RDateSeq::Period(periods) => Encoded::wire(periods).typed("PERIOD"),
         }
     }
+
+    fn inapplicable_params(value: &Self::Value<'_>) -> &'static [&'static str] {
+        let is_zoned = match value {
+            RDateSeq::DateTime(times) => times.iter().any(is_local),
+            RDateSeq::Period(periods) => periods.iter().any(|period| match period {
+                value::Period::Explicit { start, .. } | value::Period::Start { start, .. } => {
+                    is_local(start)
+                }
+            }),
+            RDateSeq::Date(_) => false,
+        };
+        if is_zoned { &[] } else { NO_ZONE }
+    }
 }
 
 /// The value of `TRIGGER`.
@@ -541,6 +585,13 @@ impl Codec for TriggerTime {
         match value {
             TriggerValue::Duration(duration) => Encoded::wire(duration),
             TriggerValue::DateTime(date_time) => Encoded::wire(date_time).typed("DATE-TIME"),
+        }
+    }
+
+    fn inapplicable_params(value: &Self::Value<'_>) -> &'static [&'static str] {
+        match value {
+            TriggerValue::Duration(_) => &[],
+            TriggerValue::DateTime(_) => &["RELATED"],
         }
     }
 }

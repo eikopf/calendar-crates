@@ -100,7 +100,7 @@ impl View<'_, '_, TimeZone> {
     /// END:VCALENDAR
     /// ";
     /// let document = Document::parse(source)?;
-    /// let calendar = document.components[0].view::<Calendar>().unwrap();
+    /// let calendar = document.calendars().next().unwrap();
     /// let event = calendar.children::<Event>().next().unwrap();
     ///
     /// let start = event.get::<DtStart>()?.unwrap();

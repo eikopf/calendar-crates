@@ -4,7 +4,7 @@ use std::{borrow::Cow, num::NonZeroUsize, str::Utf8Error};
 
 use crate::{
     codec::{self, Codec},
-    error::{LineError, ReadError, ReservedNameError},
+    error::{LineError, ReadError, ReadErrorKind, ReservedNameError},
     fold::{Folded, Tokens},
     param::{ParamCodec, ParamKind},
     storage::Storage,
@@ -252,12 +252,59 @@ impl<'a> Property<'a> {
         self.replace_param(P::NAME, b"");
     }
 
-    fn replace_param(&mut self, param_name: &str, replacement: &[u8]) {
+    fn replace_param(&mut self, name: &str, replacement: &[u8]) {
+        let value = self.raw_value().into_owned();
+        self.rewrite(|param| param.is_named(name), replacement, &value);
+    }
+
+    /// Modifies the value, keeping every parameter which still applies.
+    ///
+    /// If this has no effect on the value, then the property is not changed at all, even if it is
+    /// not written in the way that `calico` would.
+    pub(crate) fn update<C: Codec>(
+        &mut self,
+        explicit_value_type: Option<&'static str>,
+        update: impl FnOnce(&mut C::Value<'_>),
+    ) -> Result<(), ReadErrorKind> {
+        // The name is irrelevant, since only the parameters and value are used.
+        let encode = |value: &C::Value<'_>| codec::encode::<C>("X", explicit_value_type, value);
+        let mut value = C::read(self)?;
+        let before = encode(&value);
+        update(&mut value);
+        let after = encode(&value);
+        let inapplicable = C::inapplicable_params(&value);
+        drop(value);
+        if before == after {
+            return Ok(());
+        }
+
+        let is_written = |param: &Param<'_>| {
+            let mut written = before.params().chain(after.params());
+            written.any(|other| param.is_named(&other.name()))
+        };
+        let is_removed = |param: &Param<'_>| {
+            let is_untrue = param.is_named("VALUE")
+                && !param.text().is_ok_and(|declared| {
+                    let mut types = C::DEFAULT_TYPES.iter();
+                    types.any(|ty| declared.eq_ignore_ascii_case(ty))
+                });
+            is_untrue
+                || param.is_named("ENCODING")
+                || is_written(param)
+                || inapplicable.iter().any(|name| param.is_named(name))
+        };
+        let params = &after.line[after.name_end..after.value_start - 1];
+        self.rewrite(is_removed, params, &after.raw_value());
+        Ok(())
+    }
+
+    /// Replaces some of the parameters, and the value. The replacements must be valid and unfolded.
+    fn rewrite(&mut self, is_removed: impl Fn(&Param<'_>) -> bool, params: &[u8], value: &[u8]) {
         let name = Folded(&self.line[..self.name_end]).unfold();
         let name_end = name.len();
-        let mut line = Vec::with_capacity(self.line.len() + replacement.len());
+        let mut line = Vec::with_capacity(self.line.len() + params.len());
         line.extend_from_slice(&name);
-        for param in self.params().filter(|param| !param.is_named(param_name)) {
+        for param in self.params().filter(|param| !is_removed(param)) {
             let param = param.source.unfold();
             line.push(b';');
             line.extend_from_slice(&param);
@@ -266,10 +313,10 @@ impl<'a> Property<'a> {
                 line.push(b'"');
             }
         }
-        line.extend_from_slice(replacement);
+        line.extend_from_slice(params);
         line.push(b':');
         let value_start = line.len();
-        line.extend_from_slice(&self.raw_value());
+        line.extend_from_slice(value);
 
         self.name_end = name_end;
         self.value_start = value_start;

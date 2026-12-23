@@ -190,7 +190,7 @@ impl<'t, 'a> View<'t, 'a, Calendar> {
     /// END:VCALENDAR
     /// ";
     /// let document = Document::parse(source)?;
-    /// let calendar = document.components[0].view::<Calendar>().unwrap();
+    /// let calendar = document.calendars().next().unwrap();
     /// let zones = calendar.time_zones();
     ///
     /// for series in calendar.series::<Event>() {
