@@ -124,12 +124,16 @@ be placed in any component are reported in `Document::skipped`.
 
 - `bytes` (off by default): adds `Document::parse_bytes`, which parses a `bytes::Bytes` without copying
   it. The resulting document shares ownership of the source, and so has no lifetime.
+- `jiff` (off by default): allows the time zones of `jiff` to be used in place of those defined by a
+  calendar.
 
 # Scope
 
-Recurrence rules can be expanded into local dates and times with
-`calico::value::recurrence::RRule::occurrences`. However, `calico` does not yet combine these with
-other properties such as `EXDATE`, nor does it resolve time zones.
+Recurrence rules can be expanded with `RRule::occurrences`, or `RRule::occurrences_in` given a time
+zone. Time zones are obtained by evaluating the `VTIMEZONE` components of the calendar, or from
+[`jiff`](https://docs.rs/jiff) if the `jiff` feature is enabled. `calico` does not decide between
+the two, i.e. it never compares a `TZID` with the names of the IANA time zone database. Nor does it
+yet combine recurrence rules with other properties such as `EXDATE`.
 
 Typed access is provided for the components and properties of
 

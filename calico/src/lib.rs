@@ -13,6 +13,7 @@ mod storage;
 mod validate;
 pub mod value;
 mod view;
+mod zone;
 
 pub use document::{Component, Document, SkipReason, SkippedLine};
 pub use error::{
@@ -21,3 +22,4 @@ pub use error::{
 pub use line::{Param, Property};
 pub use validate::{Level, Violation, ViolationKind};
 pub use view::{CheckedView, Reading, View, ViewMut};
+pub use zone::TimeZoneError;

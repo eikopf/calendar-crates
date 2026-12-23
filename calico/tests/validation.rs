@@ -79,12 +79,18 @@ fn conforming_calendars_have_no_violations() {
 TZID:America/New_York
 LAST-MODIFIED:20050809T050000Z
 BEGIN:STANDARD
-DTSTART:20071104T020000
-RRULE:FREQ=YEARLY;UNTIL=20301103T060000Z;BYMONTH=11;BYDAY=1SU
+DTSTART:19671029T020000
+RRULE:FREQ=YEARLY;UNTIL=20061029T060000Z;BYMONTH=10;BYDAY=-1SU
 TZOFFSETFROM:-0400
 TZOFFSETTO:-0500
 TZNAME:EST
 END:STANDARD
+BEGIN:DAYLIGHT
+DTSTART:19870405T020000
+RRULE:FREQ=YEARLY;UNTIL=20060402T070000Z;BYMONTH=4;BYDAY=1SU
+TZOFFSETFROM:-0500
+TZOFFSETTO:-0400
+END:DAYLIGHT
 END:VTIMEZONE
 BEGIN:VEVENT
 DTSTAMP:19980309T231000Z
@@ -932,4 +938,58 @@ fn omissions_from_the_grammar() {
         TZOFFSETFROM:+0100\nTZOFFSETTO:+0000\nRRULE:FREQ=YEARLY\nEXDATE:20210101T000000\n\
         END:STANDARD\nEND:VTIMEZONE";
     assert_eq!(validate(zone), Vec::<String>::new());
+}
+
+/// Checks an event in a calendar which defines a time zone `x` with daylight saving time from 2020.
+#[track_caller]
+fn check_zoned(event: &str, expected: &[&str]) {
+    let zones = "BEGIN:VTIMEZONE\nTZID:x\nBEGIN:STANDARD\nDTSTART:20201025T030000\n\
+        RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\nTZOFFSETFROM:+0200\nTZOFFSETTO:+0100\n\
+        END:STANDARD\nBEGIN:DAYLIGHT\nDTSTART:20200329T020000\n\
+        RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0200\n\
+        END:DAYLIGHT\nEND:VTIMEZONE\nBEGIN:VTIMEZONE\nTZID:y\nBEGIN:STANDARD\n\
+        DTSTART:20000101T000000\nTZOFFSETFROM:-0500\nTZOFFSETTO:-0500\nEND:STANDARD\nEND:VTIMEZONE";
+    let event = format!("BEGIN:VEVENT\nUID:1\nDTSTAMP:20200101T000000Z\n{event}\nEND:VEVENT");
+    let components = format!("{zones}\n{event}");
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|message| format!("VEVENT: {message}"))
+        .collect();
+    assert_eq!(validate(&components), expected);
+}
+
+#[test]
+fn times_are_compared_across_time_zones() {
+    let late = "DTEND is not later than DTSTART";
+    // 10:00 is 08:00 in UTC, and 09:00 is 14:00 in UTC.
+    let start = "DTSTART;TZID=x:20200701T100000";
+    check_zoned(&format!("{start}\nDTEND;TZID=y:20200701T090000"), &[]);
+    check_zoned(&format!("{start}\nDTEND:20200701T080001Z"), &[]);
+    check_zoned(&format!("{start}\nDTEND:20200701T080000Z"), &[late]);
+    check_zoned(&format!("{start}\nDTEND;TZID=y:20200701T030000"), &[late]);
+}
+
+#[test]
+fn time_zones_should_define_the_times_which_use_them() {
+    let undefined = "the time zone \"x\" is not defined at the time of DTSTART";
+    check_zoned("DTSTART;TZID=x:20200329T030000", &[]);
+    check_zoned("DTSTART;TZID=x:20200329T015959", &[undefined]);
+}
+
+#[test]
+fn offsets_should_be_consistent() {
+    let check = |from: &str, expected: &[&str]| {
+        let zone = format!(
+            "BEGIN:VTIMEZONE\nTZID:x\nBEGIN:STANDARD\nDTSTART:20201025T030000\n\
+             TZOFFSETFROM:+0200\nTZOFFSETTO:+0100\nEND:STANDARD\nBEGIN:DAYLIGHT\n\
+             DTSTART:20210328T020000\nTZOFFSETFROM:{from}\nTZOFFSETTO:+0200\nEND:DAYLIGHT\n\
+             END:VTIMEZONE"
+        );
+        assert_eq!(messages(&zone, Should), expected);
+    };
+    check("+0100", &[]);
+    check(
+        "+0000",
+        &["DAYLIGHT: TZOFFSETFROM should always be the offset which was previously in effect"],
+    );
 }

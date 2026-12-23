@@ -41,6 +41,8 @@ pub type Integer = i32;
 /// A positive integer.
 pub type PositiveInteger = NonZero<u32>;
 
+pub use calendar_types::zone;
+
 /// Recurrence rules (RFC 5545 §3.3.10).
 pub mod recurrence {
     pub use calendar_types::rrule::{weekday_num_set::*, *};

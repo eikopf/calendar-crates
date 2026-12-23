@@ -1,6 +1,9 @@
 //! Validation of whole documents.
 
-use std::{collections::HashSet, num::NonZeroUsize};
+use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
+    num::NonZeroUsize,
+};
 
 use crate::{
     codec,
@@ -15,12 +18,14 @@ use crate::{
     property::{
         self, Action, Attach, Attendee, DateOrDateTime, Description, DtEnd, DtStart, Due,
         Duration as DurationProp, Method, Multiplicity, OnceIn, PropertyKind, RRule, Repeat, Rule,
-        Summary, Trigger, TzId, Wire,
+        Summary, Trigger, TzId, TzOffsetFrom, TzOffsetTo, Wire,
     },
     value::{
-        AlarmAction, DateTimeOrDate, Duration, NominalDuration, ParticipationStatus, Period, Sign,
-        SignedDuration, Status, TimeFormat, Token, TriggerRelation, TriggerValue,
+        AlarmAction, DateTime, DateTimeOrDate, Duration, NominalDuration, ParticipationStatus,
+        Period, Sign, SignedDuration, Status, TimeFormat, Token, TriggerRelation, TriggerValue,
+        Utc,
         recurrence::{FreqByRules, Termination},
+        zone::{CustomTimeZone, TimeZone as _, Transition},
     },
     view::{Reading, View},
 };
@@ -239,6 +244,15 @@ pub enum ViolationKind {
         /// The identifier of the time zone.
         tz_id: String,
     },
+    /// A time precedes the first `STANDARD` or `DAYLIGHT` component of its time zone, which therefore does
+    /// not define the offset at that time.
+    #[error("the time zone {tz_id:?} is not defined at the time of {property}")]
+    IncompleteTimeZone {
+        /// The name of the property.
+        property: String,
+        /// The identifier of the time zone.
+        tz_id: String,
+    },
     /// A calendar defines the same time zone more than once.
     #[error("the time zone {tz_id:?} is defined more than once")]
     RepeatedTimeZone {
@@ -291,7 +305,7 @@ impl Document<'_> {
     /// The following are not checked:
     ///
     /// - the requirements of particular scheduling methods (RFC 5546);
-    /// - whether time zone definitions are consistent;
+    /// - whether time zones agree with others of the same name, such as those of the IANA database;
     /// - recommendations which concern judgement or the behaviour of software, such as when to use
     ///   floating times, or how to generate a `UID`; and
     /// - properties, parameters, and components which `calico` does not define.
@@ -336,7 +350,8 @@ const UTC: [&str; 5] = [
 /// The properties of a calendar which affect its components.
 struct Context {
     has_method: bool,
-    time_zones: HashSet<String>,
+    /// The time zones by their identifiers. Those which cannot be evaluated have no value.
+    time_zones: HashMap<String, Option<CustomTimeZone>>,
 }
 
 #[derive(Default)]
@@ -480,11 +495,18 @@ impl Validator {
     }
 
     fn calendar_context(&mut self, calendar: View<'_, '_, Calendar>) -> Context {
-        let mut time_zones = HashSet::new();
+        let mut time_zones = HashMap::new();
         for zone in calendar.children::<TimeZone>() {
             if let Some(tz_id) = get::<_, TzId>(zone) {
                 let name = tz_id.value.into_owned();
-                if !time_zones.insert(name.clone()) {
+                if let Entry::Vacant(entry) = time_zones.entry(name.clone()) {
+                    // The causes of errors are reported separately.
+                    let evaluated = zone.evaluate().ok();
+                    if let Some(evaluated) = &evaluated {
+                        self.offsets(zone, evaluated);
+                    }
+                    entry.insert(evaluated);
+                } else {
                     let kind = ViolationKind::RepeatedTimeZone { tz_id: name };
                     self.report(zone.component(), Some(tz_id.property), kind);
                 }
@@ -493,6 +515,62 @@ impl Validator {
         Context {
             has_method: calendar.occurrences::<Method>().next().is_some(),
             time_zones,
+        }
+    }
+
+    /// Checks that each change to the offset of a time zone starts with the offset which is in effect
+    /// (RFC 5545 §3.8.3.3).
+    fn offsets(&mut self, view: View<'_, '_, TimeZone>, zone: &CustomTimeZone) {
+        // Inconsistencies are due to changes in the rules, or to the lack of a rule. This suffices for
+        // the entire history of every zone of the IANA database.
+        const MAX: usize = 500;
+
+        let mut previous: Option<Transition> = None;
+        let mut inconsistent = Vec::new();
+        for transition in zone.transitions().take(MAX) {
+            let offsets = (transition.offset_from, transition.offset_to);
+            if previous.is_some_and(|previous| {
+                // It is common for a rule to repeat while it has no effect, and this is harmless.
+                previous.offset_to != transition.offset_from
+                    && previous.offset_to != transition.offset_to
+            }) && !inconsistent.contains(&offsets)
+            {
+                inconsistent.push(offsets);
+            }
+            previous = Some(transition);
+        }
+        for component in &view.component().components {
+            let offsets = if let Some(view) = component.view::<Standard>() {
+                (get::<_, TzOffsetFrom>(view), get::<_, TzOffsetTo>(view))
+            } else if let Some(view) = component.view::<Daylight>() {
+                (get::<_, TzOffsetFrom>(view), get::<_, TzOffsetTo>(view))
+            } else {
+                continue;
+            };
+            if let (Some(from), Some(to)) = offsets
+                && inconsistent.contains(&(from.value, to.value))
+            {
+                let kind = ViolationKind::Inadvisable {
+                    name: "TZOFFSETFROM",
+                    advice: "always be the offset which was previously in effect",
+                };
+                self.report(component, Some(from.property), kind);
+            }
+        }
+    }
+
+    /// Converts a time to UTC, if it refers to a time zone which is known.
+    fn to_utc(&self, form: &Form, value: &DateTimeOrDate) -> Option<DateTime<Utc>> {
+        let DateTimeOrDate::DateTime(date_time) = value else {
+            return None;
+        };
+        match form {
+            Form::Utc => date_time.to_utc(),
+            Form::Zoned(tz_id) => {
+                let zone = self.context.as_ref()?.time_zones.get(tz_id)?.as_ref()?;
+                Some(zone.to_utc(date_time.to_local()?))
+            }
+            Form::Date | Form::Floating => None,
         }
     }
 
@@ -779,9 +857,21 @@ impl Validator {
         } else if let Some(context) = &self.context
             // A solidus denotes a globally unique identifier.
             && !tz_id.starts_with('/')
-            && !context.time_zones.contains(&*tz_id)
+            && !context.time_zones.contains_key(&*tz_id)
         {
             let kind = ViolationKind::UndefinedTimeZone {
+                property: name(),
+                tz_id: tz_id.into_owned(),
+            };
+            self.report(component, Some(property), kind);
+        } else if let Some(context) = &self.context
+            && let Some(Some(zone)) = context.time_zones.get(&*tz_id)
+            // Lists of times are not considered.
+            && let Ok(DateTimeOrDate::DateTime(time)) = property.read_as::<DateOrDateTime>()
+            && let Some(time) = time.to_local()
+            && !zone.covers(zone.to_utc(time))
+        {
+            let kind = ViolationKind::IncompleteTimeZone {
                 property: name(),
                 tz_id: tz_id.into_owned(),
             };
@@ -862,8 +952,18 @@ impl Validator {
         if !start_form.is_compatible_with(&end_form) {
             let kind = ViolationKind::MismatchedForm { name: E::NAME };
             self.report(view.component(), Some(end.property), kind);
-        } else if start_form == end_form && !is_later(&end.value, &start.value) {
+            return;
+        }
+        let start_and_end = (
+            self.to_utc(&start_form, &start.value),
+            self.to_utc(&end_form, &end.value),
+        );
+        let is_later = match start_and_end {
+            (Some(start), Some(end)) => (end.date, end.time) > (start.date, start.time),
             // Times in different zones cannot be compared without knowing their offsets.
+            _ => start_form != end_form || is_later(&end.value, &start.value),
+        };
+        if !is_later {
             let kind = ViolationKind::NotAfterStart { name: E::NAME };
             self.report(view.component(), Some(end.property), kind);
         }
