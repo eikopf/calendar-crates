@@ -18,3 +18,10 @@ A parser, printer, and data model for iCalendar (RFC 5545), including RFC 7986, 
 ### `jscalendar`
 
 A parser-agnostic implementation of JSCalendar (RFC 8984) with optional serde_json support.
+
+## Development
+
+The development environment is provided by [devenv](https://devenv.sh). It includes the Rust toolchain, and is entered with `devenv shell`, or automatically if you use [direnv](https://direnv.net) and have run `direnv allow`.
+
+- `just test` runs the tests.
+- `just ics-corpus-test` downloads a collection of real calendars, and runs the tests which use them.
