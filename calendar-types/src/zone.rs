@@ -1,10 +1,17 @@
 //! Time zones, and the conversion of local times to and from UTC.
 
-use std::{cmp::Reverse, iter::Peekable, sync::Mutex, vec};
+use std::{
+    cmp::Reverse,
+    iter::Peekable,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    vec,
+};
 
 use thiserror::Error;
 
 use crate::{
+    duration::{Duration, SignedDuration},
     rrule::{ExpansionError, Occurrences, RRule, Termination},
     time::{
         Date, DateTime, DateTimeOrDate, Hour, Local, Minute, Second, Time, TimeFormat, Utc,
@@ -26,17 +33,52 @@ pub trait TimeZone {
     /// change. Hence a time which is skipped is effectively moved forward by the length of the gap,
     /// and a time which is repeated refers to the first of the two.
     fn to_utc(&self, local: DateTime<Local>) -> DateTime<Utc>;
+
+    /// Adds a duration to a time (RFC 5545 §3.3.6, RFC 8984 §1.4.6).
+    ///
+    /// Weeks and days are nominal, i.e. adding them preserves the local time even if the offset
+    /// changes in between. Hours, minutes, and seconds are exact. Fractions of a second are
+    /// disregarded.
+    fn add(&self, time: DateTime<Utc>, duration: SignedDuration) -> DateTime<Utc> {
+        let (days, exact) = match duration.duration {
+            Duration::Nominal(nominal) => {
+                let days = 7 * i64::from(nominal.weeks) + i64::from(nominal.days);
+                (days, nominal.exact)
+            }
+            Duration::Exact(exact) => (0, Some(exact)),
+        };
+        let exact = exact.map_or(0, |exact| {
+            let minutes = 60 * i64::from(exact.hours) + i64::from(exact.minutes);
+            60 * minutes + i64::from(exact.seconds)
+        });
+        let sign = duration.sign as i64;
+        let time = match days {
+            // The local time may be one of two which are repeated, which should not be confused.
+            0 => time,
+            _ => self.to_utc(
+                self.to_local(time)
+                    .add_seconds(sign * days * SECONDS_PER_DAY),
+            ),
+        };
+        time.add_seconds(sign * exact)
+    }
 }
 
-impl<Z: TimeZone + ?Sized> TimeZone for &Z {
-    fn to_local(&self, utc: DateTime<Utc>) -> DateTime<Local> {
-        (**self).to_local(utc)
-    }
+macro_rules! delegate {
+    ($($pointer:ty),*) => {$(
+        impl<Z: TimeZone + ?Sized> TimeZone for $pointer {
+            fn to_local(&self, utc: DateTime<Utc>) -> DateTime<Local> {
+                (**self).to_local(utc)
+            }
 
-    fn to_utc(&self, local: DateTime<Local>) -> DateTime<Utc> {
-        (**self).to_utc(local)
-    }
+            fn to_utc(&self, local: DateTime<Local>) -> DateTime<Utc> {
+                (**self).to_utc(local)
+            }
+        }
+    )*};
 }
+
+delegate!(&Z, Rc<Z>, Arc<Z>);
 
 /// UTC itself.
 impl TimeZone for Utc {
@@ -52,11 +94,11 @@ impl TimeZone for Utc {
 /// A time zone in which the offset never changes.
 impl TimeZone for UtcOffset {
     fn to_local(&self, utc: DateTime<Utc>) -> DateTime<Local> {
-        utc.shifted(self.to_seconds()).with_marker(Local)
+        utc.add_seconds(self.to_seconds()).with_marker(Local)
     }
 
     fn to_utc(&self, local: DateTime<Local>) -> DateTime<Utc> {
-        local.shifted(-self.to_seconds()).with_marker(Utc)
+        local.add_seconds(-self.to_seconds()).with_marker(Utc)
     }
 }
 
@@ -69,7 +111,7 @@ impl TimeZone for jiff::tz::TimeZone {
             // Jiff's timestamps end slightly before the year 9999 does.
             Err(_) => self.to_offset(jiff::Timestamp::MAX),
         };
-        utc.shifted(offset.seconds().into()).with_marker(Local)
+        utc.add_seconds(offset.seconds().into()).with_marker(Local)
     }
 
     fn to_utc(&self, local: DateTime<Local>) -> DateTime<Utc> {
@@ -79,7 +121,9 @@ impl TimeZone for jiff::tz::TimeZone {
             AmbiguousOffset::Unambiguous { offset } => offset,
             AmbiguousOffset::Gap { before, .. } | AmbiguousOffset::Fold { before, .. } => before,
         };
-        local.shifted(-i64::from(offset.seconds())).with_marker(Utc)
+        local
+            .add_seconds(-i64::from(offset.seconds()))
+            .with_marker(Utc)
     }
 }
 
@@ -134,6 +178,12 @@ impl<M> DateTime<M> {
 }
 
 impl<M: Copy> DateTime<M> {
+    /// Returns the number of seconds from `earlier` until this time, disregarding leap seconds. This
+    /// is negative if `earlier` is in fact later.
+    pub fn seconds_since(self, earlier: Self) -> i64 {
+        self.to_seconds() - earlier.to_seconds()
+    }
+
     /// Returns the number of seconds since the start of the year 0, disregarding leap seconds.
     fn to_seconds(self) -> i64 {
         let (hour, minute) = (self.time.hour() as i64, self.time.minute() as i64);
@@ -141,12 +191,13 @@ impl<M: Copy> DateTime<M> {
         SECONDS_PER_DAY * self.date.day_number() + 60 * (60 * hour + minute) + second
     }
 
-    /// Moves this time by a number of seconds, stopping at the first and last representable times.
-    fn shifted(self, seconds: i64) -> Self {
+    /// Moves this time by a number of seconds, which may be negative, stopping at the first and last
+    /// representable times. Leap seconds are disregarded.
+    pub fn add_seconds(self, seconds: i64) -> Self {
         const VALID: &str = "the remainder is within a day";
         // Leap seconds are kept if possible, i.e. unless they would end up within a minute.
         if seconds % 60 != 0 || self.time.second() != Second::S60 {
-            let total = self.to_seconds() + seconds;
+            let total = self.to_seconds().saturating_add(seconds);
             let last_day = Date::MAX.day_number();
             let (day, second) = match total.div_euclid(SECONDS_PER_DAY) {
                 ..0 => (0, 0),
@@ -170,7 +221,10 @@ impl<M: Copy> DateTime<M> {
             let time = Time::new(hour, minute, second, date_time.time.frac()).expect(VALID);
             Self { time, ..date_time }
         };
-        with_second(with_second(self, Second::S59).shifted(seconds), Second::S60)
+        with_second(
+            with_second(self, Second::S59).add_seconds(seconds),
+            Second::S60,
+        )
     }
 }
 
@@ -443,7 +497,7 @@ impl Transition {
             time: midnight.expect("midnight is a valid time"),
             marker: Utc,
         };
-        start.shifted(self.at)
+        start.add_seconds(self.at)
     }
 }
 
@@ -455,7 +509,7 @@ impl TimeZone for CustomTimeZone {
         let known = &transitions.known;
         let count = known.partition_point(|transition| transition.at <= moment);
         let offset = transitions.offset_after(count);
-        utc.shifted(offset).with_marker(Local)
+        utc.add_seconds(offset).with_marker(Local)
     }
 
     fn to_utc(&self, local: DateTime<Local>) -> DateTime<Utc> {
@@ -478,7 +532,7 @@ impl TimeZone for CustomTimeZone {
             count += 1;
         }
         let offset = transitions.offset_after(count);
-        local.shifted(-offset).with_marker(Utc)
+        local.add_seconds(-offset).with_marker(Utc)
     }
 }
 
@@ -502,6 +556,23 @@ impl RRule {
         start: DateTime<Local>,
         zone: Z,
     ) -> Result<ZonedOccurrences<Z>, ExpansionError> {
+        self.expand_in(zone, |rule| rule.occurrences(start))
+    }
+
+    /// Like [`matches`](Self::matches), but in the given time zone.
+    pub fn matches_in<Z: TimeZone>(
+        &self,
+        start: DateTime<Local>,
+        zone: Z,
+    ) -> Result<ZonedOccurrences<Z>, ExpansionError> {
+        self.expand_in(zone, |rule| rule.matches(start))
+    }
+
+    fn expand_in<Z: TimeZone>(
+        &self,
+        zone: Z,
+        expand: impl FnOnce(&Self) -> Result<Occurrences<Local>, ExpansionError>,
+    ) -> Result<ZonedOccurrences<Z>, ExpansionError> {
         // The end cannot be evaluated in terms of local time.
         let mut rule = self.clone();
         let termination = rule.termination.take();
@@ -516,7 +587,7 @@ impl RRule {
             local => rule.termination = local,
         }
         Ok(ZonedOccurrences {
-            occurrences: rule.occurrences(start)?,
+            occurrences: expand(&rule)?,
             zone,
             pending: Vec::new(),
             last: None,

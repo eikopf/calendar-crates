@@ -9,6 +9,7 @@ mod fold;
 mod line;
 pub mod param;
 pub mod property;
+mod series;
 mod storage;
 mod validate;
 pub mod value;
@@ -20,6 +21,7 @@ pub use error::{
     LineError, ReadError, ReadErrorKind, ReservedNameError, StructureError, StructureErrorKind,
 };
 pub use line::{Param, Property};
+pub use series::{Instance, InstanceTime, Instances, RecurrenceError, Recurring, Series};
 pub use validate::{Level, Violation, ViolationKind};
 pub use view::{CheckedView, Reading, View, ViewMut};
 pub use zone::TimeZoneError;
