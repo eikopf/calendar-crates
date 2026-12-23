@@ -4,16 +4,16 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::num::NonZero;
 
-use rfc5545_types::rrule::{
-    ByMonthDayRule, ByPeriodDayRules, CoreByRules, Freq, FreqByRules, Hour, HourSet, Interval,
-    Minute, MinuteSet, MonthDay, MonthDaySet, MonthDaySetIndex, MonthNum, MonthSet, RRule, RScale,
-    Second, SecondSet, Skip, Termination, WeekNoSet, WeekNoSetIndex, WeekdayNum, YearDayNum,
-    YearlyByRules, weekday_num_set::WeekdayNumSet,
+use calendar_types::rrule::{
+    ByMonthDayRule, ByPeriodDayRules, CoreByRules, Freq, FreqByRules, HourSet, Interval, MinuteSet,
+    MonthDaySet, MonthDaySetIndex, MonthNum, MonthSet, RRule, RScale, SecondSet, Skip, Termination,
+    WeekNoSet, WeekNoSetIndex, WeekdayNum, YearDayNum, YearlyByRules,
+    weekday_num_set::WeekdayNumSet,
 };
 use winnow::{Parser, error::ParserError, stream::Stream};
 
 use super::{
-    DateTimeOrDate, IsoWeek, Name, Sign, Weekday,
+    DateTimeOrDate, Day, Hour, IsoWeek, Minute, Name, Second, Sign, Weekday,
     wire::{PResult, WireError, WireValue, eat, push, sign, token, uint, write_list},
 };
 use crate::fold::Folded;
@@ -168,15 +168,15 @@ impl Parts {
                 fill(&mut self.termination, Termination::Until(until))
             }
             "BYSECOND" => {
-                let seconds = set(input, Second::from_repr, SecondSet::set)?;
+                let seconds = set(input, |n| Second::new(n).ok(), SecondSet::set)?;
                 fill(&mut self.by_second, seconds)
             }
             "BYMINUTE" => {
-                let minutes = set(input, Minute::from_repr, MinuteSet::set)?;
+                let minutes = set(input, |n| Minute::new(n).ok(), MinuteSet::set)?;
                 fill(&mut self.by_minute, minutes)
             }
             "BYHOUR" => {
-                let hours = set(input, Hour::from_repr, HourSet::set)?;
+                let hours = set(input, |n| Hour::new(n).ok(), HourSet::set)?;
                 fill(&mut self.by_hour, hours)
             }
             "BYDAY" => {
@@ -191,7 +191,8 @@ impl Parts {
             }
             "BYMONTHDAY" => {
                 let from_number = |sign, n| {
-                    MonthDay::from_repr(n)
+                    Day::new(n)
+                        .ok()
                         .map(|day| MonthDaySetIndex::from_signed_month_day(sign, day))
                 };
                 let days = signed_set(input, from_number, MonthDaySet::set)?;
@@ -376,8 +377,8 @@ impl WireValue for RRule {
         }
         if let Some(set) = by_month_day {
             let days = signed(31).filter(|&(sign, n)| {
-                MonthDay::from_repr(n)
-                    .is_some_and(|day| set.get(MonthDaySetIndex::from_signed_month_day(sign, day)))
+                Day::new(n)
+                    .is_ok_and(|day| set.get(MonthDaySetIndex::from_signed_month_day(sign, day)))
             });
             write_part(out, "BYMONTHDAY", days.map(to_number));
         }

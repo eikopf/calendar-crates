@@ -1049,6 +1049,126 @@ pub enum LocationType {
     YouthCamp,
 }
 
+/// An iTIP method (RFC 5546 §1.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumString, Display)]
+#[non_exhaustive]
+#[strum(ascii_case_insensitive)]
+pub enum Method {
+    #[strum(serialize = "PUBLISH")]
+    Publish,
+    #[strum(serialize = "REQUEST")]
+    Request,
+    #[strum(serialize = "REPLY")]
+    Reply,
+    #[strum(serialize = "ADD")]
+    Add,
+    #[strum(serialize = "CANCEL")]
+    Cancel,
+    #[strum(serialize = "REFRESH")]
+    Refresh,
+    #[strum(serialize = "COUNTER")]
+    Counter,
+    #[strum(serialize = "DECLINECOUNTER")]
+    DeclineCounter,
+}
+
+/// An unsigned integer in the range `0..=100` (RFC 5545 §3.8.1.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Percent(u8);
+
+impl Percent {
+    /// The minimum percentage value (0).
+    pub const MIN: Self = Percent(0);
+    /// The maximum percentage value (100).
+    pub const MAX: Self = Percent(100);
+
+    /// Returns the raw percentage value.
+    #[inline(always)]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    /// Creates a `Percent` from a raw `u8`, returning `None` if greater than 100.
+    #[inline(always)]
+    pub const fn new(value: u8) -> Option<Self> {
+        match value {
+            0..=100 => Some(Self(value)),
+            _ => None,
+        }
+    }
+}
+
+/// A priority value in the range `0..=9` (RFC 5545 §3.8.1.9).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    #[default]
+    Zero,
+    A1,
+    A2,
+    A3,
+    B1,
+    B2,
+    B3,
+    C1,
+    C2,
+    C3,
+}
+
+impl PartialOrd for Priority {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        if matches!(self, Self::Zero) || matches!(other, Self::Zero) {
+            None
+        } else {
+            let a = (*self) as u8;
+            let b = (*other) as u8;
+
+            match a.cmp(&b) {
+                std::cmp::Ordering::Less => Some(std::cmp::Ordering::Greater),
+                std::cmp::Ordering::Equal => Some(std::cmp::Ordering::Equal),
+                std::cmp::Ordering::Greater => Some(std::cmp::Ordering::Less),
+            }
+        }
+    }
+}
+
+impl Priority {
+    /// Returns `true` if this is a low priority (values 6–9).
+    pub const fn is_low(self) -> bool {
+        matches!(self.into_class(), Some(PriorityClass::Low))
+    }
+
+    /// Returns `true` if this is a medium priority (value 5).
+    pub const fn is_medium(self) -> bool {
+        matches!(self.into_class(), Some(PriorityClass::Medium))
+    }
+
+    /// Returns `true` if this is a high priority (values 1–4).
+    pub const fn is_high(self) -> bool {
+        matches!(self.into_class(), Some(PriorityClass::High))
+    }
+
+    /// Returns the [`PriorityClass`] of this priority, or `None` for `Zero` (undefined).
+    pub const fn into_class(self) -> Option<PriorityClass> {
+        match self {
+            Self::Zero => None,
+            Self::A1 | Self::A2 | Self::A3 | Self::B1 => Some(PriorityClass::High),
+            Self::B2 => Some(PriorityClass::Medium),
+            Self::B3 | Self::C1 | Self::C2 | Self::C3 => Some(PriorityClass::Low),
+        }
+    }
+}
+
+/// The broad classification of a [`Priority`] value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PriorityClass {
+    /// Low priority (values 6–9).
+    Low,
+    /// Medium priority (value 5).
+    Medium,
+    /// High priority (values 1–4).
+    High,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1198,5 +1318,63 @@ mod tests {
 
         // "utility-box" with hyphen is NOT valid (registry uses "utilitybox")
         assert!(LocationType::from_str("utility-box").is_err());
+    }
+
+    #[test]
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    fn priority_partial_ord() {
+        assert_eq!(Priority::Zero.partial_cmp(&Priority::Zero), None);
+        assert_eq!(Priority::Zero.partial_cmp(&Priority::A1), None);
+        assert_eq!(Priority::A1.partial_cmp(&Priority::Zero), None);
+
+        assert!(Priority::A1 > Priority::A2);
+        assert!(Priority::A2 > Priority::A3);
+        assert!(Priority::A1 > Priority::A3);
+
+        assert!(Priority::A1 > Priority::B1);
+        assert!(Priority::B1 > Priority::C1);
+        assert!(Priority::A1 > Priority::C1);
+
+        assert!(!(Priority::Zero > Priority::C2));
+        assert!(!(Priority::Zero < Priority::C2));
+        assert!(Priority::Zero != Priority::C2);
+    }
+
+    #[test]
+    fn priority_class_predicates() {
+        assert!(!Priority::Zero.is_low());
+        assert!(!Priority::Zero.is_medium());
+        assert!(!Priority::Zero.is_high());
+
+        assert!(Priority::A1.is_high());
+        assert!(Priority::A2.is_high());
+        assert!(Priority::A3.is_high());
+        assert!(Priority::B1.is_high());
+
+        assert!(!Priority::B2.is_high());
+        assert!(Priority::B2.is_medium());
+        assert!(!Priority::B2.is_low());
+
+        assert!(Priority::B3.is_low());
+        assert!(Priority::C1.is_low());
+        assert!(Priority::C2.is_low());
+        assert!(Priority::C3.is_low());
+    }
+
+    #[test]
+    fn priority_class_projection() {
+        assert_eq!(Priority::Zero.into_class(), None);
+
+        assert_eq!(Priority::A1.into_class(), Some(PriorityClass::High));
+        assert_eq!(Priority::A2.into_class(), Some(PriorityClass::High));
+        assert_eq!(Priority::A3.into_class(), Some(PriorityClass::High));
+        assert_eq!(Priority::B1.into_class(), Some(PriorityClass::High));
+
+        assert_eq!(Priority::B2.into_class(), Some(PriorityClass::Medium));
+
+        assert_eq!(Priority::B3.into_class(), Some(PriorityClass::Low));
+        assert_eq!(Priority::C1.into_class(), Some(PriorityClass::Low));
+        assert_eq!(Priority::C2.into_class(), Some(PriorityClass::Low));
+        assert_eq!(Priority::C3.into_class(), Some(PriorityClass::Low));
     }
 }

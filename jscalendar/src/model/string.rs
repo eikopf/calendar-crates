@@ -6,7 +6,6 @@ pub use calendar_types::string::{
     InvalidUidError, InvalidUriError, LanguageTag, LanguageTagParseError, Uid, UidBuf, Uri, UriBuf,
 };
 use dizzy::DstNewtype;
-use rfc5545_types::string::ParamText;
 use thiserror::Error;
 
 use crate::json::{DestructibleJsonValue, TryFromJson, TypeErrorOr};
@@ -396,13 +395,14 @@ impl CustomTimeZoneId {
             InvalidCustomTimeZoneIdError::MissingSlash
         })?;
 
-        ParamText::new(body).map_err(|e| InvalidCustomTimeZoneIdError::InvalidBodyChar {
-            // Adjust index to account for the leading '/'
-            index: e.index + 1,
-            c: e.c,
-        })?;
-
-        Ok(())
+        // The remainder must be `paramtext` as defined by RFC 5545 §3.1, i.e. a parameter value
+        // which does not need to be quoted.
+        let is_safe = |c: char| c == '\t' || !(c.is_ascii_control() || matches!(c, '"' | ',' | ':' | ';'));
+        match body.chars().enumerate().find(|&(_, c)| !is_safe(c)) {
+            // Adjust the index to account for the leading '/'.
+            Some((index, c)) => Err(InvalidCustomTimeZoneIdError::InvalidBodyChar { index: index + 1, c }),
+            None => Ok(()),
+        }
     }
 }
 

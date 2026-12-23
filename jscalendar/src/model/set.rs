@@ -2,9 +2,8 @@
 
 pub use calendar_types::{
     css::Css3Color,
-    set::{LinkRelation, LocationType, Token},
+    set::{LinkRelation, LocationType, Method, Percent, Priority, Token},
 };
-pub use rfc5545_types::set::{Method, Percent, Priority};
 use strum::{Display, EnumString};
 use thiserror::Error;
 

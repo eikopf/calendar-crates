@@ -1,11 +1,11 @@
 [package]
 name = "calendar-types"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 repository.workspace = true
 license.workspace = true
-description = "Date, time, and string primitive types for calendar data"
-keywords = ["calendar", "date", "time", "rfc3339"]
+description = "Types shared by calendar formats, including dates, durations, and recurrence rules"
+keywords = ["calendar", "icalendar", "jscalendar", "date", "rrule"]
 categories = ["date-and-time"]
 
 [dependencies]

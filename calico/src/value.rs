@@ -1,15 +1,17 @@
 //! The types of property and parameter values.
 //!
-//! Most of these are shared with other calendar formats, and are re-exported from the
-//! `calendar-types` and `rfc5545-types` crates.
+//! Those which are shared with other calendar formats are re-exported from `calendar-types`.
 //!
 //! A few of the shared types can represent more than iCalendar can. In particular, there is no
 //! syntax for fractions of a second, so they are discarded on writing.
 
+mod object;
 mod rrule;
+mod set;
+mod time;
 mod wire;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, num::NonZero};
 
 use dizzy::DstNewtype;
 
@@ -17,30 +19,31 @@ pub use calendar_types::{
     css::Css3Color,
     duration::{Duration, ExactDuration, NominalDuration, SignedDuration},
     primitive::Sign,
-    set::Token,
-    string::LanguageTag,
-    time::{
-        Date, DateTime, Day, Hour, IsoWeek, Local, Minute, Month, NonLeapSecond, Second, Time,
-        TimeFormat, Utc, Weekday, Year,
-    },
-};
-pub use rfc5545_types::{
-    primitive::{Float, Integer, PositiveInteger},
     request_status::{Class as StatusClass, RequestStatus, StatusCode},
-    set::{
-        AlarmAction, CalendarUserType, ClassValue, DisplayType, FeatureType, FreeBusyType,
-        Gregorian, Method, ParticipantType, ParticipationRole, ParticipationStatus, Percent,
-        Priority, PriorityClass, ProximityValue, RelationshipType, ResourceType, Status,
-        ThisAndFuture, TimeTransparency, TriggerRelation, Version,
+    set::{Method, Percent, Priority, PriorityClass, Token},
+    string::{InvalidNameError, LanguageTag, Name},
+    time::{
+        Date, DateTime, DateTimeOrDate, Day, Hour, IsoWeek, Local, Minute, Month, NonLeapSecond,
+        Second, Time, TimeFormat, Utc, UtcOffset, Weekday, Year,
     },
-    string::{InvalidNameError, Name},
-    time::{DateTimeOrDate, ExDateSeq, Period, RDateSeq, TriggerValue, UtcOffset},
-    value::{FormatType, FormatTypeBuf, Geo},
 };
+pub use object::{FormatType, FormatTypeBuf, Geo, InvalidFormatTypeError};
+pub use set::{
+    AlarmAction, CalendarUserType, ClassValue, DisplayType, FeatureType, FreeBusyType, Gregorian,
+    ParticipantType, ParticipationRole, ParticipationStatus, ProximityValue, RelationshipType,
+    ResourceType, Status, ThisAndFuture, TimeTransparency, TriggerRelation, Version,
+};
+pub use time::{ExDateSeq, Period, RDateSeq, TriggerValue};
+
+/// An integer (RFC 5545 §3.3.8).
+pub type Integer = i32;
+
+/// A positive integer.
+pub type PositiveInteger = NonZero<u32>;
 
 /// Recurrence rules (RFC 5545 §3.3.10).
 pub mod recurrence {
-    pub use rfc5545_types::rrule::{weekday_num_set::*, *};
+    pub use calendar_types::rrule::{weekday_num_set::*, *};
 }
 
 pub(crate) use wire::{WireValue, comma_separated, date, date_time, parse_all, period};
