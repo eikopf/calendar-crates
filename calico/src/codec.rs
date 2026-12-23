@@ -46,7 +46,7 @@ impl Encoded {
     fn base64(data: &[u8]) -> Self {
         Self {
             value_type: Some("BINARY".into()),
-            params: encode_param("ENCODING", ["BASE64".into()]),
+            params: encode_param("ENCODING", ["BASE64".into()], false),
             value: BASE64_STANDARD.encode(data),
         }
     }
@@ -126,7 +126,7 @@ pub(crate) fn encode<C: Codec>(
         value,
     } = C::write(value);
     if let Some(value_type) = value_type.or(explicit_value_type.map(Cow::Borrowed)) {
-        params += &encode_param("VALUE", [value_type]);
+        params += &encode_param("VALUE", [value_type], false);
     }
     Property::from_encoded(name, &params, &value)
 }
@@ -555,7 +555,7 @@ pub(crate) fn param_text<'t>(property: &'t Property<'_>, name: &str) -> Option<C
     param.text().ok()
 }
 
-fn is_binary(property: &Property<'_>) -> bool {
+pub(crate) fn is_binary(property: &Property<'_>) -> bool {
     let is = |name, expected| {
         param_text(property, name).is_some_and(|value| value.eq_ignore_ascii_case(expected))
     };

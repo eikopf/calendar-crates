@@ -18,8 +18,9 @@ use crate::{
         Summary, Trigger, TzId, Wire,
     },
     value::{
-        AlarmAction, DateTimeOrDate, Duration, NominalDuration, Period, Sign, SignedDuration,
-        TimeFormat, Token, TriggerRelation, TriggerValue, recurrence::Termination,
+        AlarmAction, DateTimeOrDate, Duration, NominalDuration, ParticipationStatus, Period, Sign,
+        SignedDuration, Status, TimeFormat, Token, TriggerRelation, TriggerValue,
+        recurrence::Termination,
     },
     view::{Reading, View},
 };
@@ -34,6 +35,22 @@ pub struct Violation {
     pub source_line: Option<NonZeroUsize>,
     /// What the violation is.
     pub kind: ViolationKind,
+}
+
+impl Violation {
+    /// How binding the violated rule is.
+    pub fn level(&self) -> Level {
+        self.kind.level()
+    }
+}
+
+/// How binding a rule is (RFC 2119).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    /// The rule is recommended, i.e. there may be good reasons not to follow it.
+    Recommendation,
+    /// The rule is mandatory.
+    Requirement,
 }
 
 impl std::fmt::Display for Violation {
@@ -121,6 +138,43 @@ pub enum ViolationKind {
         /// The name of the parameter.
         name: &'static str,
     },
+    /// A parameter is required on a property, but is missing.
+    #[error("{name} is missing on {property}")]
+    MissingParameter {
+        /// The name of the property.
+        property: &'static str,
+        /// The name of the parameter.
+        name: &'static str,
+    },
+    /// The value of a parameter is not permitted in this context.
+    #[error("{name} on {property} must {expected}")]
+    UnsuitableParameter {
+        /// The name of the property.
+        property: &'static str,
+        /// The name of the parameter.
+        name: &'static str,
+        /// A description of what is expected.
+        expected: &'static str,
+    },
+    /// A parameter occurs on a property for which it is not defined.
+    ///
+    /// This is a [recommendation](Level::Recommendation), because the grammar permits any registered
+    /// parameter on any property, even though the parameter has no meaning there.
+    #[error("{name} is not defined for {property}")]
+    UndefinedParameter {
+        /// The name of the property.
+        property: &'static str,
+        /// The name of the parameter.
+        name: &'static str,
+    },
+    /// A property does not follow a recommendation.
+    #[error("{name} should {advice}")]
+    Inadvisable {
+        /// The name of the property.
+        name: &'static str,
+        /// A description of what is recommended.
+        advice: &'static str,
+    },
     /// The `VALUE` parameter is not consistent with the value, or is missing where it is required.
     #[error("{name} should have VALUE={actual}, but {}", match declared {
         Some(declared) => format!("has VALUE={declared}"),
@@ -172,7 +226,7 @@ pub enum ViolationKind {
         expected: &'static str,
     },
     /// The `TZID` parameter occurs on a date, on a time in UTC, or on a property which must be in UTC.
-    #[error("TZID is not permitted on {property}, which is a date or must be in UTC")]
+    #[error("TZID cannot be used with {property}, which is or must be a date or a time in UTC")]
     InapplicableTimeZone {
         /// The name of the property.
         property: String,
@@ -194,6 +248,14 @@ pub enum ViolationKind {
 }
 
 impl ViolationKind {
+    /// How binding the violated rule is.
+    pub fn level(&self) -> Level {
+        match self {
+            Self::UndefinedParameter { .. } | Self::Inadvisable { .. } => Level::Recommendation,
+            _ => Level::Requirement,
+        }
+    }
+
     /// Returns `true` iff this violates a guarantee of [`CheckedView`](crate::CheckedView).
     pub(crate) fn impedes_reading(&self) -> bool {
         matches!(
@@ -206,8 +268,9 @@ impl ViolationKind {
 impl Document<'_> {
     /// Checks the document against the specifications, returning every violation found.
     ///
-    /// Many documents in circulation have violations, and most can be used regardless. To find out
-    /// only whether a component can be read, use [`View::check`].
+    /// This includes [recommendations](Level::Recommendation) as well as requirements. Many documents
+    /// in circulation have violations of both, and most can be used regardless. To find out only
+    /// whether a component can be read, use [`View::check`].
     ///
     /// ```
     /// use calico::Document;
@@ -227,10 +290,11 @@ impl Document<'_> {
     ///
     /// The following are not checked:
     ///
-    /// - recommendations, i.e. anything described as "SHOULD" rather than "MUST";
-    /// - which parameters are permitted on which properties;
     /// - the requirements of particular scheduling methods (RFC 5546);
-    /// - the content of recurrence sets and time zone definitions; and
+    /// - the content of recurrence sets and time zone definitions, including whether `DTSTART` matches
+    ///   the recurrence rule;
+    /// - recommendations which concern judgement or the behaviour of software, such as when to use
+    ///   floating times, or how to generate a `UID`; and
     /// - properties, parameters, and components which `calico` does not define.
     ///
     /// Line endings, folding, and [skipped lines](Document::skipped) are not considered either,
@@ -260,6 +324,15 @@ impl Component<'_> {
         validator.violations
     }
 }
+
+/// The properties which are always in UTC.
+const UTC: [&str; 5] = [
+    "DTSTAMP",
+    "CREATED",
+    "LAST-MODIFIED",
+    "COMPLETED",
+    "ACKNOWLEDGED",
+];
 
 /// The properties of a calendar which affect its components.
 struct Context {
@@ -337,6 +410,7 @@ impl Validator {
         }
 
         self.properties(component);
+        self.repetitions(component);
         if let Some(view) = component.view::<Calendar>() {
             if component.components.is_empty() {
                 let expected = "component";
@@ -353,6 +427,8 @@ impl Validator {
             self.todo(view);
         } else if let Some(view) = component.view::<Journal>() {
             self.recurrence_ends(view.component(), get::<_, DtStart>(view), false);
+            let permitted = [Status::Draft, Status::Final, Status::Cancelled];
+            self.status(view, &permitted, "one of DRAFT, FINAL, and CANCELLED");
         } else if let Some(view) = component.view::<FreeBusy>() {
             self.free_busy(view);
         } else if let Some(view) = component.view::<TimeZone>() {
@@ -365,6 +441,15 @@ impl Validator {
                     None,
                     ViolationKind::MissingComponent { expected },
                 );
+            }
+            if let Some(url) = get::<_, property::TzUrl>(view)
+                && has_scheme(url.value.as_str(), "file")
+            {
+                let kind = ViolationKind::Inadvisable {
+                    name: "TZURL",
+                    advice: "be accessible to others, rather than being a file",
+                };
+                self.report(component, Some(url.property), kind);
             }
         } else if let Some(view) = component.view::<Standard>() {
             self.observance(component, get::<_, DtStart>(view));
@@ -440,6 +525,7 @@ impl Validator {
                     (rule.check)(property, &mut |kind| {
                         self.report(component, Some(property), kind)
                     });
+                    self.context_of_parameters(component, property, rule);
                 } else if let Some(name) = property::known_name(property) {
                     let kind = ViolationKind::UnexpectedProperty { name };
                     self.report(component, Some(property), kind);
@@ -464,42 +550,220 @@ impl Validator {
                 };
                 self.report(component, Some(property), kind);
             }
-            let kind = match param::check(parameter) {
-                Some((name, Err(kind))) => ViolationKind::UnreadableParameter {
-                    property: property_name(),
-                    name,
-                    kind,
-                },
-                Some((name, Ok(false))) => ViolationKind::NonconformingParameter {
-                    property: property_name(),
-                    name,
-                },
-                Some((_, Ok(true))) | None => continue,
+            let Some(checked) = param::check(parameter) else {
+                continue;
             };
-            self.report(component, Some(property), kind);
+            let name = checked.name;
+            match checked.conforms {
+                Ok(true) => {}
+                Ok(false) => {
+                    let property_name = property_name();
+                    let kind = ViolationKind::NonconformingParameter {
+                        property: property_name,
+                        name,
+                    };
+                    self.report(component, Some(property), kind);
+                }
+                Err(kind) => {
+                    let kind = ViolationKind::UnreadableParameter {
+                        property: property_name(),
+                        name,
+                        kind,
+                    };
+                    self.report(component, Some(property), kind);
+                }
+            }
+
+            // A misapplied time zone is prohibited explicitly, and so is reported separately.
+            let is_reported = name == "TZID" && UTC.iter().any(|name| property.is_named(name));
+            if let Some(property_name) = property::known_name(property)
+                && let Some(properties) = checked.properties
+                && !properties.contains(&property_name)
+                && !is_reported
+            {
+                let kind = ViolationKind::UndefinedParameter {
+                    property: property_name,
+                    name,
+                };
+                self.report(component, Some(property), kind);
+            }
+        }
+    }
+
+    /// Checks the parameters of a known property which depend on its value or component.
+    fn context_of_parameters(
+        &mut self,
+        component: &Component<'_>,
+        property: &Property<'_>,
+        rule: &Rule,
+    ) {
+        let name = rule.name;
+        let mut report = |kind| self.report(component, Some(property), kind);
+        let has = |name| property.params().any(|param| param.is_named(name));
+        let missing = |parameter| ViolationKind::MissingParameter {
+            property: name,
+            name: parameter,
+        };
+        let unsuitable = |parameter, expected| ViolationKind::UnsuitableParameter {
+            property: name,
+            name: parameter,
+            expected,
+        };
+
+        let value_type = codec::param_text(property, "VALUE");
+        let is_type = |ty| {
+            let value_type = value_type.as_ref();
+            value_type.is_some_and(|value_type| value_type.eq_ignore_ascii_case(ty))
+        };
+        if is_type("BINARY") && !has("ENCODING") {
+            report(missing("ENCODING"));
+        }
+        if matches!(name, "ATTACH" | "IMAGE") && codec::is_binary(property) {
+            let advice = "refer to a URI rather than containing the data itself";
+            report(ViolationKind::Inadvisable { name, advice });
+            if !has("FMTTYPE") {
+                let advice = "have a FMTTYPE, since it contains data";
+                report(ViolationKind::Inadvisable { name, advice });
+            }
+        }
+        if name == "STRUCTURED-DATA" {
+            // Text is the default as far as reading is concerned.
+            let is_uri = is_type("URI");
+            if !is_uri && !has("FMTTYPE") {
+                report(missing("FMTTYPE"));
+            }
+            if !has("SCHEMA") {
+                report(match is_uri {
+                    false => missing("SCHEMA"),
+                    true => ViolationKind::Inadvisable {
+                        name,
+                        advice: "have a SCHEMA",
+                    },
+                });
+            }
+        }
+
+        if has("ORDER") && rule.multiplicity != Multiplicity::Many {
+            report(unsuitable(
+                "ORDER",
+                "not occur, since the property cannot be repeated",
+            ));
+        }
+        if name == "TRIGGER" && has("RELATED") && is_type("DATE-TIME") {
+            report(ViolationKind::UndefinedParameter {
+                property: "TRIGGER with an absolute time",
+                name: "RELATED",
+            });
+        }
+        if let Ok(Some(uri)) = property.param::<param::SentBy>()
+            && !has_scheme(uri.as_str(), "mailto")
+        {
+            report(unsuitable("SENT-BY", "be a mailto URI"));
+        }
+        if let Ok(Some(email)) = property.param::<param::Email>()
+            && let Ok(address) = property.read_as::<property::UriRef>()
+            && let Some((scheme, address)) = address.as_str().split_once(':')
+            && scheme.eq_ignore_ascii_case("mailto")
+            && address.eq_ignore_ascii_case(&email)
+        {
+            let advice = "not have an EMAIL which is the same as its value";
+            report(ViolationKind::Inadvisable { name, advice });
+        }
+        if let Ok(Some(Token::Known(status))) = property.param::<param::PartStat>() {
+            use ParticipationStatus::*;
+            // To-dos permit every known status, and other components do not restrict them.
+            if component.is_named(Event::NAME) && matches!(status, Completed | InProcess) {
+                report(unsuitable(
+                    "PARTSTAT",
+                    "be a status which applies to events",
+                ));
+            }
+            let is_journal = component.is_named(Journal::NAME);
+            if is_journal && !matches!(status, NeedsAction | Accepted | Declined) {
+                report(unsuitable(
+                    "PARTSTAT",
+                    "be a status which applies to journals",
+                ));
+            }
+        }
+    }
+
+    /// Checks a status, the possible values of which depend on the component.
+    fn status<C: ComponentKind>(
+        &mut self,
+        view: View<'_, '_, C>,
+        permitted: &[Status],
+        expected: &'static str,
+    ) where
+        property::Status: OnceIn<C>,
+    {
+        if let Some(status) = get::<_, property::Status>(view)
+            && !permitted.contains(&status.value)
+        {
+            let kind = ViolationKind::UnsuitableValue {
+                name: "STATUS",
+                expected,
+            };
+            self.report(view.component(), Some(status.property), kind);
+        }
+    }
+
+    /// Checks relationships between occurrences of the same property.
+    fn repetitions(&mut self, component: &Component<'_>) {
+        let named = |name| {
+            component
+                .properties
+                .iter()
+                .filter(move |p| p.is_named(name))
+        };
+        for rule in named("RRULE").skip(1) {
+            let kind = ViolationKind::Inadvisable {
+                name: "RRULE",
+                advice: "not occur more than once",
+            };
+            self.report(component, Some(rule), kind);
+        }
+
+        // Unless there is only one, exactly one description must not be derived from the others.
+        if named("STYLED-DESCRIPTION").nth(1).is_some() {
+            let is_derived = |property: &&Property<'_>| {
+                matches!(property.param::<param::Derived>(), Ok(Some(true)))
+            };
+            let originals = named("STYLED-DESCRIPTION").filter(|p| !is_derived(p));
+            let kind = ViolationKind::UnsuitableParameter {
+                property: "STYLED-DESCRIPTION",
+                name: "DERIVED",
+                expected: "be TRUE on all but one occurrence",
+            };
+            if originals.clone().next().is_none() {
+                self.report(component, None, kind.clone());
+            }
+            for original in originals.skip(1) {
+                self.report(component, Some(original), kind.clone());
+            }
+        }
+
+        if component.is_named(Calendar::NAME) {
+            for name in ["NAME", "DESCRIPTION"] {
+                let mut languages = HashSet::new();
+                for property in named(name) {
+                    let language = codec::param_text(property, "LANGUAGE").unwrap_or_default();
+                    if !languages.insert(language.to_ascii_lowercase()) {
+                        let kind = ViolationKind::UnsuitableValue {
+                            name,
+                            expected: "in a different language each time it occurs",
+                        };
+                        self.report(component, Some(property), kind);
+                    }
+                }
+            }
         }
     }
 
     /// Checks that a time zone is applied to a local time, and is defined (RFC 5545 §3.2.19).
     fn time_zone(&mut self, component: &Component<'_>, property: &Property<'_>) {
-        const LOCAL: [&str; 6] = [
-            "DTSTART",
-            "DTEND",
-            "DUE",
-            "RECURRENCE-ID",
-            "EXDATE",
-            "RDATE",
-        ];
-        const UTC: [&str; 5] = [
-            "DTSTAMP",
-            "CREATED",
-            "LAST-MODIFIED",
-            "COMPLETED",
-            "ACKNOWLEDGED",
-        ];
-
         let is_any = |names: &[&str]| names.iter().any(|name| property.is_named(name));
-        if !is_any(&LOCAL) && !is_any(&UTC) {
+        if !is_any(&param::ZONED) && !is_any(&UTC) {
             return;
         }
         let Some(tz_id) = codec::param_text(property, "TZID") else {
@@ -538,6 +802,12 @@ impl Validator {
         self.end::<_, DtEnd>(view, start);
         self.duration(view, start);
         self.recurrence_ends(view.component(), start, false);
+        let permitted = [Status::Tentative, Status::Confirmed, Status::Cancelled];
+        self.status(
+            view,
+            &permitted,
+            "one of TENTATIVE, CONFIRMED, and CANCELLED",
+        );
     }
 
     fn todo(&mut self, view: View<'_, '_, Todo>) {
@@ -554,6 +824,14 @@ impl Validator {
             self.report(view.component(), Some(duration), kind);
         }
         self.recurrence_ends(view.component(), start, false);
+        let permitted = [
+            Status::NeedsAction,
+            Status::Completed,
+            Status::InProcess,
+            Status::Cancelled,
+        ];
+        let expected = "one of NEEDS-ACTION, COMPLETED, IN-PROCESS, and CANCELLED";
+        self.status(view, &permitted, expected);
     }
 
     /// Checks an end against a start and against any duration.
@@ -693,7 +971,37 @@ impl Validator {
             let kind = ViolationKind::NotAfterStart { name: "DTEND" };
             self.report(component, Some(end.property), kind);
         }
+        let mut has_periods = false;
+        for property in &component.properties {
+            has_periods |= property.is_named("FREEBUSY");
+            for name in ["DTSTART", "DTEND"] {
+                if has_periods && property.is_named(name) {
+                    let advice = "precede every FREEBUSY";
+                    let kind = ViolationKind::Inadvisable { name, advice };
+                    self.report(component, Some(property), kind);
+                }
+            }
+        }
+
+        let mut last_period = None;
         for periods in view.get_all::<property::FreeBusy>().flatten() {
+            // Ends given as durations are not resolved, so that order is only checked by start.
+            let starts = periods.value.iter().map(|period| match period {
+                Period::Explicit { start, .. } | Period::Start { start, .. } => {
+                    (start.date, start.time)
+                }
+            });
+            for start in starts {
+                if last_period.is_some_and(|last| start < last) {
+                    let kind = ViolationKind::Inadvisable {
+                        name: "FREEBUSY",
+                        advice: "be sorted in ascending order",
+                    };
+                    self.report(component, Some(periods.property), kind);
+                    break;
+                }
+                last_period = Some(start);
+            }
             let is_utc = |period: &Period| match period {
                 Period::Explicit { start, end } => {
                     start.marker == TimeFormat::Utc && end.marker == TimeFormat::Utc
@@ -802,6 +1110,11 @@ impl Validator {
             }
         }
     }
+}
+
+fn has_scheme(uri: &str, scheme: &str) -> bool {
+    uri.split_once(':')
+        .is_some_and(|(s, _)| s.eq_ignore_ascii_case(scheme))
 }
 
 fn is_zero(duration: &Duration) -> bool {

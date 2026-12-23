@@ -19,5 +19,5 @@ pub use error::{
     LineError, ReadError, ReadErrorKind, ReservedNameError, StructureError, StructureErrorKind,
 };
 pub use line::{Param, Property};
-pub use validate::{Violation, ViolationKind};
+pub use validate::{Level, Violation, ViolationKind};
 pub use view::{CheckedView, Reading, View, ViewMut};

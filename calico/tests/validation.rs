@@ -1,7 +1,7 @@
 //! Tests for validation.
 
 use calico::{
-    CheckedView, Component, Document, ViolationKind,
+    CheckedView, Component, Document, Level, Property, ViolationKind,
     component::{Alarm, Calendar, Event},
     date,
     property::*,
@@ -15,6 +15,14 @@ use proptest::{collection::vec, prelude::*, sample::select};
 
 /// Validates a calendar with the given components, returning the messages.
 fn validate(components: &str) -> Vec<String> {
+    messages(components, Level::Recommendation)
+}
+
+fn violated_requirements(components: &str) -> Vec<String> {
+    messages(components, Level::Requirement)
+}
+
+fn messages(components: &str, level: Level) -> Vec<String> {
     let source = format!(
         "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\n{}\nEND:VCALENDAR\n",
         components.trim()
@@ -22,20 +30,20 @@ fn validate(components: &str) -> Vec<String> {
     let document = Document::parse(source.as_bytes()).unwrap();
     assert_eq!(document.skipped, []);
     let violations = document.validate();
+    let violations = violations.iter().filter(|v| v.level() >= level);
     violations
-        .iter()
         .map(|v| format!("{}: {}", v.component, v.kind))
         .collect()
 }
 
-/// Checks the violations caused by adding lines to an otherwise valid component.
+/// Checks the requirements violated by adding lines to an otherwise valid component.
 #[track_caller]
 fn check(name: &str, lines: &str, expected: &[&str]) {
     let base = match name {
         "VEVENT" | "VTODO" | "VJOURNAL" | "VFREEBUSY" => "UID:1\nDTSTAMP:20200101T000000Z",
         _ => "",
     };
-    let messages = validate(&format!("BEGIN:{name}\n{base}\n{lines}\nEND:{name}"));
+    let messages = violated_requirements(&format!("BEGIN:{name}\n{base}\n{lines}\nEND:{name}"));
     let expected: Vec<_> = expected
         .iter()
         .map(|message| format!("{name}: {message}"))
@@ -93,7 +101,7 @@ RRULE:FREQ=WEEKLY;UNTIL=19980512T123000Z
 EXDATE;TZID=America/New_York:19980319T083000
 RDATE;VALUE=PERIOD:19980401T083000Z/PT5H30M,19980402T083000Z/P1W
 GEO:37.386013;-122.082932
-ATTACH;FMTTYPE=image/png;ENCODING=BASE64;VALUE=BINARY:aGk=
+ATTACH;FMTTYPE=image/png:http://example.com/a.png
 IMAGE;VALUE=URI:http://example.com/i.png
 REQUEST-STATUS:2.8;Success\, repeating event ignored.;RRULE:FREQ=DAILY
 X-ANYTHING;X-P=a,b:goes; really, anything
@@ -271,8 +279,9 @@ fn time_zones() {
         &["the time zone \"Nowhere\" of RECURRENCE-ID is not defined"],
     );
     check_event("RECURRENCE-ID;TZID=/global:20200101T000000", &[]);
-    let inapplicable =
-        |name| format!("TZID is not permitted on {name}, which is a date or must be in UTC");
+    let inapplicable = |name| {
+        format!("TZID cannot be used with {name}, which is or must be a date or a time in UTC")
+    };
     check_event(
         "RECURRENCE-ID;TZID=/x:20200101T000000Z",
         &[&inapplicable("RECURRENCE-ID")],
@@ -520,7 +529,9 @@ proptest! {
     fn written_text_conforms(text in "[ab\r\n\t\"^,;:=\\\\é ]{0,60}") {
         let mut component = Component::new(NameToken::new("VEVENT").unwrap());
         let mut event = component.view_mut::<Event>().unwrap();
-        event.set::<Summary>(&text.as_str().into()).set_param::<calico::param::CommonName>(&text.as_str().into());
+        event.set::<Summary>(&text.as_str().into());
+        let attendee = std::borrow::Cow::Borrowed(calico::value::Uri::new("mailto:a"));
+        event.push::<Attendee>(&attendee).set_param::<calico::param::CommonName>(&text.as_str().into());
         event.push::<Categories>(&vec![text.as_str().into(), "x".into()]);
         event.set::<Uid>(&std::borrow::Cow::Borrowed(UidStr::new(&text)));
         event.set::<DtStamp>(&DateTime { date: date!(2020;1;1), time: time!(0;0;0), marker: Utc });
@@ -548,5 +559,263 @@ fn written_values_declare_their_types() {
     event.push::<RDate>(&RDateSeq::DateTime(vec![date_time]));
     event.push::<Image>(&Attachment::Binary(vec![1, 2, 3]));
     event.push::<Attach>(&Attachment::Binary(vec![1, 2, 3]));
-    assert_eq!(component.validate(), []);
+    // Data should not be included directly, but that is for the user to decide.
+    let mut violations = component.validate();
+    violations.retain(|violation| violation.level() == Level::Requirement);
+    assert_eq!(violations, []);
+}
+
+// ============================================================================
+// Parameters in context
+// ============================================================================
+
+/// Checks the violations of a single component, including recommendations.
+#[track_caller]
+fn check_all(name: &str, lines: &str, expected: &[(Level, &str)]) {
+    let source = format!(
+        "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\nBEGIN:{name}\nUID:1\nDTSTAMP:20200101T000000Z\n\
+         {lines}\nEND:{name}\nEND:VCALENDAR\n"
+    );
+    let document = Document::parse(source.as_bytes()).unwrap();
+    let violations = document.validate();
+    let actual: Vec<_> = violations
+        .iter()
+        .map(|v| (v.level(), v.kind.to_string()))
+        .collect();
+    let expected: Vec<_> = expected.iter().map(|&(l, m)| (l, m.to_owned())).collect();
+    assert_eq!(actual, expected, "{lines}");
+}
+
+use Level::{Recommendation as Should, Requirement as Must};
+
+#[test]
+fn parameters_are_defined_for_particular_properties() {
+    let check = |line: &str, expected: &[(Level, &str)]| {
+        check_all("VTODO", line, expected);
+    };
+    check("SUMMARY;LANGUAGE=en;ALTREP=\"a:b\":x", &[]);
+    check(
+        "SUMMARY;RSVP=TRUE:x",
+        &[(Should, "RSVP is not defined for SUMMARY")],
+    );
+    check(
+        "CATEGORIES;ALTREP=\"a:b\":x",
+        &[(Should, "ALTREP is not defined for CATEGORIES")],
+    );
+    check(
+        "SUMMARY;TZID=/x:x",
+        &[(Should, "TZID is not defined for SUMMARY")],
+    );
+    // This is permitted by the definition of the parameter, but not by that of the property.
+    check("ORGANIZER;CUTYPE=ROOM:mailto:a", &[]);
+    // These are defined for any property.
+    check("SUMMARY;DERIVED=TRUE;LABEL=x:x", &[]);
+    // Nothing is known about these.
+    check("SUMMARY;X-Y=1;LINKREL=2:x", &[]);
+    check("X-SUMMARY;RSVP=TRUE:x", &[]);
+}
+
+#[test]
+fn parameters_depend_on_context() {
+    let check = |line: &str, expected: &[(Level, &str)]| {
+        check_all("VTODO", line, expected);
+    };
+    check("ATTENDEE;ORDER=1:mailto:a", &[]);
+    check(
+        "SUMMARY;ORDER=1:x",
+        &[(
+            Must,
+            "ORDER on SUMMARY must not occur, since the property cannot be repeated",
+        )],
+    );
+    check("ATTENDEE;SENT-BY=\"MAILTO:b\":mailto:a", &[]);
+    check(
+        "ATTENDEE;SENT-BY=\"http://b\":mailto:a",
+        &[(Must, "SENT-BY on ATTENDEE must be a mailto URI")],
+    );
+    check("ATTENDEE;EMAIL=b:mailto:a", &[]);
+    check(
+        "ATTENDEE;EMAIL=A:mailto:a",
+        &[(
+            Should,
+            "ATTENDEE should not have an EMAIL which is the same as its value",
+        )],
+    );
+    check(
+        "ATTENDEE;DIR=x:mailto:a",
+        &[(
+            Must,
+            "the value of DIR on ATTENDEE is not strictly well-formed",
+        )],
+    );
+    check(
+        "ATTENDEE;MEMBER=\"mailto:x\",y:mailto:a",
+        &[(
+            Must,
+            "the value of MEMBER on ATTENDEE is not strictly well-formed",
+        )],
+    );
+}
+
+#[test]
+fn statuses_depend_on_the_component() {
+    let start = "DTSTART:20200101T000000Z\n";
+    let partstat = |status: &str| format!("{start}ATTENDEE;PARTSTAT={status}:mailto:a");
+    let events = (
+        Must,
+        "PARTSTAT on ATTENDEE must be a status which applies to events",
+    );
+    let journals = (
+        Must,
+        "PARTSTAT on ATTENDEE must be a status which applies to journals",
+    );
+    check_all("VEVENT", &partstat("DELEGATED"), &[]);
+    check_all("VEVENT", &partstat("X-CUSTOM"), &[]);
+    check_all("VEVENT", &partstat("COMPLETED"), &[events]);
+    check_all("VTODO", &partstat("COMPLETED"), &[]);
+    check_all("VJOURNAL", &partstat("ACCEPTED"), &[]);
+    check_all("VJOURNAL", &partstat("TENTATIVE"), &[journals]);
+
+    let status = |status: &str| format!("{start}STATUS:{status}");
+    check_all("VEVENT", &status("CONFIRMED"), &[]);
+    check_all(
+        "VEVENT",
+        &status("DRAFT"),
+        &[(
+            Must,
+            "STATUS must be one of TENTATIVE, CONFIRMED, and CANCELLED",
+        )],
+    );
+    check_all("VTODO", &status("IN-PROCESS"), &[]);
+    check_all(
+        "VTODO",
+        &status("CONFIRMED"),
+        &[(
+            Must,
+            "STATUS must be one of NEEDS-ACTION, COMPLETED, IN-PROCESS, and CANCELLED",
+        )],
+    );
+    check_all("VJOURNAL", &status("FINAL"), &[]);
+    check_all(
+        "VJOURNAL",
+        &status("COMPLETED"),
+        &[(Must, "STATUS must be one of DRAFT, FINAL, and CANCELLED")],
+    );
+}
+
+#[test]
+fn data_should_be_described() {
+    let check = |line: &str, expected: &[(Level, &str)]| {
+        check_all("VTODO", line, expected);
+    };
+    let inline = (
+        Should,
+        "ATTACH should refer to a URI rather than containing the data itself",
+    );
+    check(
+        "ATTACH;FMTTYPE=a/b;ENCODING=BASE64;VALUE=BINARY:aGk=",
+        &[inline],
+    );
+    check(
+        "ATTACH;ENCODING=BASE64;VALUE=BINARY:aGk=",
+        &[
+            inline,
+            (
+                Should,
+                "ATTACH should have a FMTTYPE, since it contains data",
+            ),
+        ],
+    );
+    check(
+        "ATTACH;FMTTYPE=a/b;VALUE=BINARY:aGk=",
+        &[(Must, "ENCODING is missing on ATTACH"), inline],
+    );
+
+    check(
+        "STRUCTURED-DATA;VALUE=TEXT;FMTTYPE=a/b;SCHEMA=\"a:b\":x",
+        &[],
+    );
+    check(
+        "STRUCTURED-DATA;VALUE=TEXT:x",
+        &[
+            (Must, "FMTTYPE is missing on STRUCTURED-DATA"),
+            (Must, "SCHEMA is missing on STRUCTURED-DATA"),
+        ],
+    );
+    check(
+        "STRUCTURED-DATA;VALUE=URI:a:b",
+        &[(Should, "STRUCTURED-DATA should have a SCHEMA")],
+    );
+
+    let derived = (
+        Must,
+        "DERIVED on STYLED-DESCRIPTION must be TRUE on all but one occurrence",
+    );
+    let styled = |a: &str, b: &str| {
+        format!("STYLED-DESCRIPTION;VALUE=TEXT{a}:x\nSTYLED-DESCRIPTION;VALUE=TEXT{b}:y")
+    };
+    check(&styled("", ";DERIVED=TRUE"), &[]);
+    check(&styled(";DERIVED=FALSE", ";DERIVED=TRUE"), &[]);
+    check(&styled("", ""), &[derived]);
+    check(&styled(";DERIVED=TRUE", ";DERIVED=TRUE"), &[derived]);
+    check("STYLED-DESCRIPTION;VALUE=TEXT;DERIVED=TRUE:x", &[]);
+}
+
+#[test]
+fn recommendations() {
+    let rrule = "DTSTART:20200101T000000Z\nRRULE:FREQ=DAILY\n";
+    check_all("VEVENT", rrule, &[]);
+    check_all(
+        "VEVENT",
+        &format!("{rrule}RRULE:FREQ=DAILY"),
+        &[(Should, "RRULE should not occur more than once")],
+    );
+
+    let (first, second) = (
+        "FREEBUSY:20200101T000000Z/PT1H",
+        "FREEBUSY:20200102T000000Z/PT1H",
+    );
+    check_all(
+        "VFREEBUSY",
+        &format!("DTSTART:20200101T000000Z\n{first}\n{second}"),
+        &[],
+    );
+    check_all(
+        "VFREEBUSY",
+        &format!("{second}\nDTSTART:20200101T000000Z\n{first}"),
+        &[
+            (Should, "DTSTART should precede every FREEBUSY"),
+            (Should, "FREEBUSY should be sorted in ascending order"),
+        ],
+    );
+
+    let messages = validate(
+        "BEGIN:VTIMEZONE\nTZID:x\nTZURL:file:///x\nBEGIN:STANDARD\nDTSTART:20200101T000000\n\
+         TZOFFSETFROM:+0100\nTZOFFSETTO:+0100\nEND:STANDARD\nEND:VTIMEZONE",
+    );
+    let expected = "VTIMEZONE: TZURL should be accessible to others, rather than being a file";
+    assert_eq!(messages, [expected]);
+}
+
+#[test]
+fn names_of_calendars_differ_by_language() {
+    let names = "NAME:a\nNAME;LANGUAGE=en:b\nNAME;LANGUAGE=EN:c\nBEGIN:X-Y\nEND:X-Y";
+    let expected = "VCALENDAR: NAME must be in a different language each time it occurs";
+    assert_eq!(validate(names), [expected]);
+}
+
+/// Addresses must be quoted even if they are not URIs, and so would not otherwise need to be.
+#[test]
+fn addresses_are_quoted() {
+    let mut property = Property::new::<UriRef>(
+        NameToken::new("ATTENDEE").unwrap(),
+        &std::borrow::Cow::Borrowed(calico::value::Uri::new("mailto:a")),
+    )
+    .unwrap();
+    let address = std::borrow::Cow::Borrowed(calico::value::Uri::new("nobody"));
+    property.set_param::<calico::param::Member>(&vec![address]);
+    assert_eq!(
+        format!("{property:?}"),
+        r#"Property("ATTENDEE;MEMBER=\"nobody\":mailto:a")"#
+    );
 }

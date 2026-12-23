@@ -92,7 +92,8 @@ find out more:
 
 - `Document::validate` returns every violation that it finds, with line numbers. This includes missing
   properties, unreadable or nonconforming values, and contradictions such as an event which ends
-  before it starts.
+  before it starts. Rules which are merely recommended ("SHOULD") are distinguished from those which
+  are mandatory ("MUST") by `Violation::level`.
 - `View::check` only determines whether a component can be read, i.e. whether its required properties
   are present and every property known to `calico` has a readable value. If so, it returns a
   `CheckedView`, which is read in the same way but without the possibility of failure.

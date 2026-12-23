@@ -228,7 +228,7 @@ impl<'a> Property<'a> {
     pub fn set_param<P: ParamKind>(&mut self, value: &ParamValueOf<'_, P>) -> &mut Self {
         const { assert!(is_name(P::NAME), "invalid parameter name") }
 
-        let param = encode_param(P::NAME, P::Codec::write(value));
+        let param = encode_param(P::NAME, P::Codec::write(value), P::Codec::IS_QUOTED);
         self.replace_param(P::NAME, param.as_bytes());
         self
     }
@@ -242,7 +242,7 @@ impl<'a> Property<'a> {
         name: &Name,
         values: impl IntoIterator<Item = Cow<'v, str>>,
     ) -> &mut Self {
-        let param = encode_param(name.as_str(), values);
+        let param = encode_param(name.as_str(), values, false);
         self.replace_param(name.as_str(), param.as_bytes());
         self
     }
@@ -347,6 +347,14 @@ impl<'t> Param<'t> {
         decode_param_value(self.value)
     }
 
+    /// Returns `true` iff each of the comma-separated values is quoted.
+    pub(crate) fn is_quoted(&self) -> bool {
+        split_unquoted(self.value, b',').all(|value| {
+            let value = value.unfold();
+            value.len() >= 2 && value.starts_with(b"\"") && value.ends_with(b"\"")
+        })
+    }
+
     /// Iterates over the comma-separated values, without quotes and with RFC 6868 escapes decoded.
     pub fn values(&self) -> impl Iterator<Item = Result<Cow<'t, str>, Utf8Error>> + use<'t> {
         split_unquoted(self.value, b',').map(decode_param_value)
@@ -389,17 +397,19 @@ fn unescape_param(s: &str) -> Cow<'_, str> {
     out.into()
 }
 
-/// Encodes a parameter, including the preceding semicolon.
+/// Encodes a parameter, including the preceding semicolon. Values are quoted if `is_quoted` is set or
+/// if they would otherwise be ambiguous.
 pub(crate) fn encode_param<'v>(
     name: &str,
     values: impl IntoIterator<Item = Cow<'v, str>>,
+    is_quoted: bool,
 ) -> String {
     let mut out = format!(";{name}=");
     for (i, value) in values.into_iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        let quote = if value.contains([',', ';', ':']) {
+        let quote = if is_quoted || value.contains([',', ';', ':']) {
             "\""
         } else {
             ""

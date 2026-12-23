@@ -1,7 +1,7 @@
 //! Tests against real-world calendars, which are fetched by `just fetch-ics-fixtures`.
 
 use calico::{
-    Component, Document, Property, ViolationKind,
+    Component, Document, Level, Property, ViolationKind,
     component::{self, ComponentKind},
     property::{self, Codec, ManyIn, OnceIn},
     value::Name as NameToken,
@@ -307,13 +307,14 @@ fn values_survive_being_written() {
 #[test]
 #[ignore]
 fn violations_are_plausible() {
-    let (mut valid, mut readable, mut components) = (0, 0, 0);
+    let (mut valid, mut ideal, mut readable, mut components) = (0, 0, 0, 0);
     let mut counts = std::collections::BTreeMap::<String, (usize, String)>::new();
     let sources = sources();
     for (name, source) in &sources {
         let document = Document::parse(source).unwrap();
         let violations = document.validate();
-        valid += usize::from(violations.is_empty());
+        valid += usize::from(violations.iter().all(|v| v.level() < Level::Requirement));
+        ideal += usize::from(violations.is_empty());
         for calendar in document
             .components
             .iter()
@@ -324,14 +325,20 @@ fn violations_are_plausible() {
         }
         for violation in violations {
             let kind = format!("{:?}", violation.kind);
-            let kind = kind.split([' ', '{']).next().unwrap().to_owned();
+            let kind = match violation.level() {
+                Level::Requirement => kind.split([' ', '{']).next().unwrap().to_owned(),
+                Level::Recommendation => format!("({})", violation.kind),
+            };
             let entry = counts
                 .entry(kind)
                 .or_insert((0, format!("{name}: {violation}")));
             entry.0 += 1;
         }
     }
-    eprintln!("{valid} of {} files are valid", sources.len());
+    eprintln!(
+        "{valid} of {} files meet every requirement, and {ideal} follow every recommendation",
+        sources.len()
+    );
     eprintln!("{readable} of {components} calendars can be read without errors");
     for (kind, (count, example)) in counts {
         eprintln!("{count:6} {kind:22} e.g. {example}");
