@@ -139,6 +139,10 @@ components of the calendar with `View::time_zones`. Those of [`jiff`](https://do
 instead if the `jiff` feature is enabled. `calico` does not decide between the two, i.e. it never
 compares a `TZID` with the names of the IANA time zone database.
 
+`Component::validate` and `Document::validate` check calendars against the specifications, and
+`View::validate_message` checks scheduling messages, such as invitations and replies. `calico` does not
+act on such messages, e.g. by applying a reply to the event it refers to.
+
 Typed access is provided for the components and properties of
 
 - [RFC 5545](https://www.rfc-editor.org/rfc/rfc5545) (iCalendar),

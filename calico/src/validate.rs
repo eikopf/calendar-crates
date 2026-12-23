@@ -43,6 +43,21 @@ pub struct Violation {
 }
 
 impl Violation {
+    pub(crate) fn new(
+        component: &Component<'_>,
+        property: Option<&Property<'_>>,
+        kind: ViolationKind,
+    ) -> Self {
+        Self {
+            component: component.name().to_owned(),
+            source_line: match property {
+                Some(property) => property.source_line(),
+                None => component.source_line(),
+            },
+            kind,
+        }
+    }
+
     /// How binding the violated rule is.
     pub fn level(&self) -> Level {
         self.kind.level()
@@ -102,6 +117,12 @@ pub enum ViolationKind {
     UnexpectedComponent {
         /// The name of the subcomponent.
         name: String,
+    },
+    /// A component occurs more often than is permitted.
+    #[error("{name} occurs more than once")]
+    RepeatedComponent {
+        /// The name of the component.
+        name: &'static str,
     },
     /// The value of a property cannot be read.
     #[error("invalid {name}: {kind}")]
@@ -304,7 +325,8 @@ impl Document<'_> {
     ///
     /// The following are not checked:
     ///
-    /// - the requirements of particular scheduling methods (RFC 5546);
+    /// - the requirements of scheduling messages, for which there is
+    ///   [another method](crate::View::validate_message);
     /// - whether time zones agree with others of the same name, such as those of the IANA database;
     /// - recommendations which concern judgement or the behaviour of software, such as when to use
     ///   floating times, or how to generate a `UID`; and
@@ -408,14 +430,8 @@ impl Validator {
         property: Option<&Property<'_>>,
         kind: ViolationKind,
     ) {
-        self.violations.push(Violation {
-            component: component.name().to_owned(),
-            source_line: match property {
-                Some(property) => property.source_line(),
-                None => component.source_line(),
-            },
-            kind,
-        });
+        self.violations
+            .push(Violation::new(component, property, kind));
     }
 
     fn component(&mut self, component: &Component<'_>, parent: Option<&Component<'_>>) {

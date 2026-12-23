@@ -40,5 +40,21 @@ find "$TEMP_DIR/ical/tests/testdata" -name '*.ics' \
     -exec cp {} "$FIXTURES_DIR/allenporter-ical/" \;
 echo "    $(ls "$FIXTURES_DIR/allenporter-ical/" | wc -l | tr -d ' ') files"
 
+# --- RFC 5546 (examples of scheduling messages) ---
+echo "  Fetching RFC 5546..."
+mkdir -p "$FIXTURES_DIR/rfc5546"
+# Remove the page breaks and indentation, and write each example to a file of its own.
+curl -sSfL https://www.rfc-editor.org/rfc/rfc5546.txt | tr -d '\f\r' | awk -v dir="$FIXTURES_DIR/rfc5546" '
+    /\[Page [0-9]+\]$/ || /^RFC 5546 / || /^ *$/ { next }
+    match($0, /^ +BEGIN:VCALENDAR/) {
+        indent = match($0, /B/)
+        file = sprintf("%s/%02d.ics", dir, count++)
+        printf "" > file
+    }
+    file { printf "%s\r\n", substr($0, indent) >> file }
+    /^ +END:VCALENDAR/ { close(file); file = "" }
+'
+echo "    $(ls "$FIXTURES_DIR/rfc5546/" | wc -l | tr -d ' ') files"
+
 TOTAL=$(find "$FIXTURES_DIR" -name '*.ics' | wc -l | tr -d ' ')
 echo "Done. $TOTAL total .ics files in $FIXTURES_DIR"
