@@ -20,7 +20,7 @@ use crate::{
     value::{
         AlarmAction, DateTimeOrDate, Duration, NominalDuration, ParticipationStatus, Period, Sign,
         SignedDuration, Status, TimeFormat, Token, TriggerRelation, TriggerValue,
-        recurrence::Termination,
+        recurrence::{FreqByRules, Termination},
     },
     view::{Reading, View},
 };
@@ -411,6 +411,7 @@ impl Validator {
 
         self.properties(component);
         self.repetitions(component);
+        self.recurrence_parts(component);
         if let Some(view) = component.view::<Calendar>() {
             if component.components.is_empty() {
                 let expected = "component";
@@ -907,6 +908,78 @@ impl Validator {
         }
     }
 
+    /// Checks restrictions on how the parts of a recurrence rule may be combined (RFC 5545 §3.3.10).
+    fn recurrence_parts(&mut self, component: &Component<'_>) {
+        let starts_with_date = component.properties.iter().any(|property| {
+            property.is_named(DtStart::NAME)
+                && property
+                    .read_as::<DateOrDateTime>()
+                    .is_ok_and(|start| start.is_date())
+        });
+        for property in &component.properties {
+            let is_rule = property.is_named("RRULE") || property.is_named("EXRULE");
+            if !is_rule {
+                continue;
+            }
+            let Ok(rule) = property.read_as::<<RRule as PropertyKind>::Codec>() else {
+                continue;
+            };
+            let by = &rule.core_by_rules;
+            let (by_month_day, by_year_day, by_week_no) = match &rule.freq {
+                FreqByRules::Secondly(by) | FreqByRules::Minutely(by) | FreqByRules::Hourly(by) => {
+                    (by.by_month_day.is_some(), by.by_year_day.is_some(), false)
+                }
+                FreqByRules::Daily(by) | FreqByRules::Monthly(by) => {
+                    (by.by_month_day.is_some(), false, false)
+                }
+                FreqByRules::Weekly => (false, false, false),
+                FreqByRules::Yearly(by) => (
+                    by.by_month_day.is_some(),
+                    by.by_year_day.is_some(),
+                    by.by_week_no.is_some(),
+                ),
+            };
+            let has_time = by.by_hour.is_some() || by.by_minute.is_some() || by.by_second.is_some();
+            let has_date = by.by_month.is_some()
+                || by.by_day.is_some()
+                || by_month_day
+                || by_year_day
+                || by_week_no;
+
+            let is_numbered = by
+                .by_day
+                .iter()
+                .flat_map(|days| days.iter())
+                .any(|day| day.ordinal.is_some());
+            let may_be_numbered = match rule.freq {
+                FreqByRules::Monthly(_) => true,
+                FreqByRules::Yearly(_) => !by_week_no,
+                _ => false,
+            };
+            if is_numbered && !may_be_numbered {
+                let kind = ViolationKind::UnsuitableValue {
+                    name: "BYDAY",
+                    expected: "without numbers, unless FREQ is MONTHLY, or is YEARLY without BYWEEKNO",
+                };
+                self.report(component, Some(property), kind);
+            }
+            if by.by_set_pos.is_some() && !has_time && !has_date {
+                let kind = ViolationKind::Unsatisfied {
+                    subject: "BYSETPOS",
+                    required: "another BY part",
+                };
+                self.report(component, Some(property), kind);
+            }
+            if has_time && starts_with_date {
+                let kind = ViolationKind::Conflict {
+                    name: "BYHOUR, BYMINUTE, or BYSECOND",
+                    other: "a DTSTART which is a date",
+                };
+                self.report(component, Some(property), kind);
+            }
+        }
+    }
+
     /// Checks the ends of any recurrence rules (RFC 5545 §3.3.10).
     fn recurrence_ends(
         &mut self,
@@ -918,11 +991,8 @@ impl Validator {
             return;
         };
         let start = form_of(start.property, &start.value);
-        for property in component
-            .properties
-            .iter()
-            .filter(|p| p.is_named(RRule::NAME))
-        {
+        let rules = component.properties.iter();
+        for property in rules.filter(|p| p.is_named(RRule::NAME) || p.is_named("EXRULE")) {
             let Ok(rule) = property.read_as::<<RRule as PropertyKind>::Codec>() else {
                 continue;
             };

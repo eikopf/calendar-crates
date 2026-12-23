@@ -819,3 +819,61 @@ fn addresses_are_quoted() {
         r#"Property("ATTENDEE;MEMBER=\"nobody\":mailto:a")"#
     );
 }
+
+// ============================================================================
+// Recurrence rules
+// ============================================================================
+
+#[test]
+fn parts_of_recurrence_rules() {
+    let check = |start: &str, rule: &str, expected: &[&str]| {
+        for name in ["RRULE", "EXRULE"] {
+            check(
+                "VEVENT",
+                &format!("DTSTART{start}\n{name}:{rule}"),
+                expected,
+            );
+        }
+    };
+    let time = ":20200101T000000Z";
+    let date = ";VALUE=DATE:20200101";
+
+    let numbered =
+        "BYDAY must be without numbers, unless FREQ is MONTHLY, or is YEARLY without BYWEEKNO";
+    check(time, "FREQ=MONTHLY;BYDAY=1MO,TU", &[]);
+    check(time, "FREQ=YEARLY;BYDAY=-1MO", &[]);
+    check(time, "FREQ=YEARLY;BYWEEKNO=2;BYDAY=MO", &[]);
+    check(time, "FREQ=YEARLY;BYWEEKNO=2;BYDAY=MO,1TU", &[numbered]);
+    check(time, "FREQ=WEEKLY;BYDAY=MO,1TU", &[numbered]);
+    check(time, "FREQ=DAILY;BYDAY=1MO", &[numbered]);
+
+    check(time, "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=-1", &[]);
+    check(time, "FREQ=MONTHLY;BYMONTHDAY=1,2;BYSETPOS=-1", &[]);
+    check(time, "FREQ=YEARLY;BYWEEKNO=1,2;BYSETPOS=-1", &[]);
+    check(time, "FREQ=DAILY;BYHOUR=1,2;BYSETPOS=-1", &[]);
+    check(
+        time,
+        "FREQ=MONTHLY;BYSETPOS=-1",
+        &["BYSETPOS requires another BY part"],
+    );
+
+    let has_time =
+        "BYHOUR, BYMINUTE, or BYSECOND cannot be combined with a DTSTART which is a date";
+    check(time, "FREQ=DAILY;BYHOUR=1", &[]);
+    check(date, "FREQ=DAILY;BYMONTH=1", &[]);
+    check(date, "FREQ=DAILY;BYHOUR=1", &[has_time]);
+    check(date, "FREQ=DAILY;BYSECOND=1", &[has_time]);
+}
+
+#[test]
+fn order_and_calendar_system_of_recurrence_rules() {
+    let nonconforming = &["the value of RRULE is not strictly well-formed"][..];
+    check_event("RRULE:FREQ=DAILY;COUNT=1", &[]);
+    check_event("RRULE:COUNT=1;FREQ=DAILY", nonconforming);
+    check_event(
+        "RRULE:RSCALE=CHINESE;FREQ=YEARLY;BYMONTH=5L;SKIP=FORWARD",
+        &[],
+    );
+    check_event("RRULE:FREQ=YEARLY;SKIP=FORWARD;RSCALE=CHINESE", &[]);
+    check_event("RRULE:FREQ=YEARLY;SKIP=FORWARD", nonconforming);
+}
