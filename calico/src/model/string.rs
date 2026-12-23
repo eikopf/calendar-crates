@@ -44,6 +44,14 @@ impl TzId {
 #[repr(transparent)]
 pub struct Uri(str);
 
+impl ToOwned for Uri {
+    type Owned = Box<Self>;
+
+    fn to_owned(&self) -> Self::Owned {
+        self.into()
+    }
+}
+
 // ============================================================================
 // Uid
 // ============================================================================
@@ -56,6 +64,14 @@ pub struct Uri(str);
 #[dizzy(derive(Debug, CloneBoxed, IntoBoxed))]
 #[repr(transparent)]
 pub struct Uid(str);
+
+impl ToOwned for Uid {
+    type Owned = Box<Self>;
+
+    fn to_owned(&self) -> Self::Owned {
+        self.into()
+    }
+}
 
 impl Uid {
     /// Creates a boxed `Uid` from a `TextBuf`.
