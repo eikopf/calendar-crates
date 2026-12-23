@@ -7,6 +7,7 @@ use crate::{
     error::{LineError, ReadError, ReservedNameError},
     fold::{Folded, Tokens},
     param::{ParamCodec, ParamKind},
+    storage::Storage,
     value::Name,
 };
 
@@ -75,7 +76,7 @@ pub struct Property<'a> {
     //   fold; hence it cannot be mistaken for more than one line when written
     // - `name_end` is the offset of the first ';' or ':'
     // - `value_start` is the offset following the ':'
-    line: Cow<'a, [u8]>,
+    line: Storage<'a>,
     name_end: usize,
     value_start: usize,
     source_line: Option<NonZeroUsize>,
@@ -102,8 +103,8 @@ pub(crate) const fn is_name(name: &str) -> bool {
 
 impl<'a> Property<'a> {
     /// Parses a single line, which must contain no newlines other than folds.
-    pub(crate) fn parse(line: &'a [u8], source_line: NonZeroUsize) -> Result<Self, LineError> {
-        let mut bytes = Folded(line).tokens();
+    pub(crate) fn parse(line: Storage<'a>, source_line: NonZeroUsize) -> Result<Self, LineError> {
+        let mut bytes = Folded(&line).tokens();
         let mut has_name = false;
         let (name_end, delimiter) = loop {
             match bytes.next() {
@@ -126,7 +127,7 @@ impl<'a> Property<'a> {
         };
 
         Ok(Self {
-            line: line.into(),
+            line,
             name_end,
             value_start: colon + 1,
             source_line: Some(source_line),
@@ -168,7 +169,7 @@ impl<'a> Property<'a> {
         Property {
             name_end: name.len(),
             value_start: line.len() - value.len(),
-            line: line.into_bytes().into(),
+            line: Storage::Owned(line.into_bytes()),
             source_line: None,
         }
     }
@@ -272,13 +273,14 @@ impl<'a> Property<'a> {
 
         self.name_end = name_end;
         self.value_start = value_start;
-        self.line = line.into();
+        self.line = Storage::Owned(line);
     }
 
-    /// Detaches the property from its source.
+    /// Detaches the property from its source. If the source is a `Bytes`, this copies nothing, and
+    /// the property continues to keep the source alive.
     pub fn into_owned(self) -> Property<'static> {
         Property {
-            line: self.line.into_owned().into(),
+            line: self.line.into_owned(),
             ..self
         }
     }
@@ -290,8 +292,10 @@ impl<'a> Property<'a> {
 
 impl PartialEq for Property<'_> {
     fn eq(&self, other: &Self) -> bool {
-        let bytes = |line| Folded(line).tokens().map(|(_, b)| b);
-        bytes(&self.line).eq(bytes(&other.line))
+        fn content<'l>(line: &'l Storage<'_>) -> impl Iterator<Item = u8> + use<'l> {
+            Folded(line).tokens().map(|(_, b)| b)
+        }
+        content(&self.line).eq(content(&other.line))
     }
 }
 

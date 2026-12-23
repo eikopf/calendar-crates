@@ -9,6 +9,7 @@ mod fold;
 mod line;
 pub mod param;
 pub mod property;
+mod storage;
 pub mod value;
 mod view;
 

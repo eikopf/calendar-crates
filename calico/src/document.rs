@@ -3,10 +3,11 @@
 use std::{borrow::Cow, num::NonZeroUsize};
 
 use crate::{
-    component::ComponentKind,
+    component::{self, ComponentKind},
     error::{LineError, StructureError, StructureErrorKind},
     fold::Folded,
     line::{self, Lines, Property},
+    storage::Storage,
     value::Name,
     view::{View, ViewMut},
 };
@@ -61,6 +62,39 @@ impl<'a> Document<'a> {
     ///
     /// The source need not be valid UTF-8; encoding is checked when individual values are read.
     pub fn parse(source: &'a [u8]) -> Result<Self, StructureError> {
+        Self::parse_with(source, Storage::Borrowed)
+    }
+
+    /// Parses a reference-counted source without copying it.
+    ///
+    /// The document has no lifetime, so it can outlive the scope in which `source` was received or
+    /// be sent to another thread. In exchange, the entire source is kept alive for as long as any
+    /// unmodified property is.
+    ///
+    /// ```
+    /// use bytes::Bytes;
+    /// use calico::{Document, component::Event, property::Summary};
+    ///
+    /// fn receive() -> Document<'static> {
+    ///     let source = Bytes::from("BEGIN:VEVENT\r\nSUMMARY:Lunch\r\nEND:VEVENT\r\n");
+    ///     Document::parse_bytes(source).unwrap()
+    /// }
+    ///
+    /// let document = receive();
+    /// let event = document.components[0].view::<Event>().unwrap();
+    /// assert_eq!(event.get::<Summary>()?.unwrap().value, "Lunch");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg(feature = "bytes")]
+    pub fn parse_bytes(source: bytes::Bytes) -> Result<Document<'static>, StructureError> {
+        Document::parse_with(&source, |line| Storage::Shared(source.slice_ref(line)))
+    }
+
+    /// Parses a source, using `store` to retain its lines.
+    fn parse_with<'s>(
+        source: &'s [u8],
+        store: impl Fn(&'s [u8]) -> Storage<'a>,
+    ) -> Result<Self, StructureError> {
         let mut document = Self::default();
         let mut open: Vec<(NonZeroUsize, Component<'a>)> = Vec::new();
 
@@ -69,12 +103,12 @@ impl<'a> Document<'a> {
             let mut skip = |reason| {
                 document.skipped.push(SkippedLine {
                     source_line,
-                    content: Folded(content).unfold(),
+                    content: store(content).unfold(),
                     reason,
                 })
             };
 
-            let property = match Property::parse(content, source_line) {
+            let property = match Property::parse(store(content), source_line) {
                 Ok(property) => property,
                 Err(error) => {
                     skip(error.into());
@@ -86,9 +120,10 @@ impl<'a> Document<'a> {
                 if open.len() == MAX_DEPTH {
                     return Err(err(StructureErrorKind::TooDeep));
                 }
-                open.push((source_line, Component::from_name(component_name(content))));
+                let name = component_name(store(content));
+                open.push((source_line, Component::from_name(name)));
             } else if property.is_named("END") {
-                let found = component_name(content);
+                let found = component_name(Storage::Borrowed(content));
                 let Some((_, component)) = open.pop() else {
                     return Err(err(StructureErrorKind::UnexpectedEnd {
                         found: found.into_owned(),
@@ -133,13 +168,20 @@ impl<'a> Document<'a> {
 }
 
 /// Extracts the component name from a well-formed `BEGIN` or `END` line.
-fn component_name(content: &[u8]) -> Cow<'_, str> {
-    let start = content.iter().position(|&b| b == b':').map_or(0, |i| i + 1);
-    match Folded(&content[start..]).unfold() {
-        Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes.trim_ascii()),
-        Cow::Owned(bytes) => String::from_utf8_lossy(bytes.trim_ascii())
-            .into_owned()
-            .into(),
+fn component_name(line: Storage<'_>) -> Cow<'_, str> {
+    fn parse(line: &[u8]) -> Cow<'_, str> {
+        let start = line.iter().position(|&b| b == b':').map_or(0, |i| i + 1);
+        match Folded(&line[start..]).unfold() {
+            Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes.trim_ascii()),
+            Cow::Owned(bytes) => String::from_utf8_lossy(bytes.trim_ascii())
+                .into_owned()
+                .into(),
+        }
+    }
+
+    match line {
+        Storage::Borrowed(line) => parse(line),
+        line => component::detach_name(parse(&line)),
     }
 }
 
@@ -176,10 +218,11 @@ impl<'a> Component<'a> {
             .then(|| ViewMut::new(self))
     }
 
-    /// Detaches the component from its source.
+    /// Detaches the component from its source. If the source is a `Bytes`, this copies nothing, and
+    /// the component continues to keep the source alive.
     pub fn into_owned(self) -> Component<'static> {
         Component {
-            name: self.name.into_owned().into(),
+            name: component::detach_name(self.name),
             properties: self
                 .properties
                 .into_iter()

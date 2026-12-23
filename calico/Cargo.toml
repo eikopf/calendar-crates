@@ -8,10 +8,18 @@ categories = ["date-and-time", "encoding", "parser-implementations"]
 version = "0.6.0"
 edition = "2024"
 
+[features]
+## Zero-copy parsing of `bytes::Bytes`.
+bytes = ["dep:bytes"]
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 calendar-types = { version = "0.1.0", path = "../calendar-types" }
 rfc5545-types = { version = "0.1.0", path = "../rfc5545-types" }
 base64 = "0.22.1"
+bytes = { version = "1", default-features = false, optional = true }
 dizzy = { workspace = true }
 thiserror = "2.0.18"
 winnow = "0.7.10"
