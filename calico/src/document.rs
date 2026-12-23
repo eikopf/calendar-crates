@@ -26,14 +26,27 @@ pub struct Document<'a> {
 }
 
 /// A component and its contents.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Equality ignores the position in the source.
+#[derive(Debug, Clone)]
 pub struct Component<'a> {
     name: Cow<'a, str>,
+    source_line: Option<NonZeroUsize>,
     /// The properties of this component, not including those of its subcomponents.
     pub properties: Vec<Property<'a>>,
     /// The subcomponents.
     pub components: Vec<Component<'a>>,
 }
+
+impl PartialEq for Component<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.properties == other.properties
+            && self.components == other.components
+    }
+}
+
+impl Eq for Component<'_> {}
 
 /// A line which could not be placed in the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +134,9 @@ impl<'a> Document<'a> {
                     return Err(err(StructureErrorKind::TooDeep));
                 }
                 let name = component_name(store(content));
-                open.push((source_line, Component::from_name(name)));
+                let mut component = Component::from_name(name);
+                component.source_line = Some(source_line);
+                open.push((source_line, component));
             } else if property.is_named("END") {
                 let found = component_name(Storage::Borrowed(content));
                 let Some((_, component)) = open.pop() else {
@@ -194,6 +209,7 @@ impl<'a> Component<'a> {
     fn from_name(name: Cow<'a, str>) -> Self {
         Self {
             name,
+            source_line: None,
             properties: Vec::new(),
             components: Vec::new(),
         }
@@ -202,6 +218,17 @@ impl<'a> Component<'a> {
     /// The name of this component as written, e.g. `VEVENT`.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Returns `true` iff this component has the given name, ignoring case.
+    pub fn is_named(&self, name: &str) -> bool {
+        self.name.eq_ignore_ascii_case(name)
+    }
+
+    /// The 1-based line number at which this component begins, or `None` if it did not come from a
+    /// source.
+    pub fn source_line(&self) -> Option<NonZeroUsize> {
+        self.source_line
     }
 
     /// Returns typed access to this component, or `None` if it is not a `C`.
@@ -223,6 +250,7 @@ impl<'a> Component<'a> {
     pub fn into_owned(self) -> Component<'static> {
         Component {
             name: component::detach_name(self.name),
+            source_line: self.source_line,
             properties: self
                 .properties
                 .into_iter()

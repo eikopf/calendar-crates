@@ -6,14 +6,14 @@ use std::num::NonZero;
 
 use rfc5545_types::rrule::{
     ByMonthDayRule, ByPeriodDayRules, CoreByRules, Freq, FreqByRules, Hour, HourSet, Interval,
-    Minute, MinuteSet, MonthDay, MonthDaySet, MonthDaySetIndex, MonthSet, RRule, Second, SecondSet,
-    Termination, WeekNoSet, WeekNoSetIndex, WeekdayNum, YearDayNum, YearlyByRules,
-    weekday_num_set::WeekdayNumSet,
+    Minute, MinuteSet, MonthDay, MonthDaySet, MonthDaySetIndex, MonthNum, MonthSet, RRule, RScale,
+    Second, SecondSet, Skip, Termination, WeekNoSet, WeekNoSetIndex, WeekdayNum, YearDayNum,
+    YearlyByRules, weekday_num_set::WeekdayNumSet,
 };
 use winnow::{Parser, error::ParserError, stream::Stream};
 
 use super::{
-    DateTimeOrDate, IsoWeek, Month, Sign, Weekday,
+    DateTimeOrDate, IsoWeek, Name, Sign, Weekday,
     wire::{PResult, WireError, WireValue, eat, push, sign, token, uint, write_list},
 };
 use crate::fold::Folded;
@@ -34,6 +34,8 @@ struct Parts {
     by_second: Option<SecondSet>,
     by_set_pos: Option<BTreeSet<YearDayNum>>,
     week_start: Option<Weekday>,
+    calendar: Option<Box<Name>>,
+    skip: Option<Skip>,
 }
 
 /// Parses a comma-separated list of small unsigned numbers into a set.
@@ -105,6 +107,24 @@ fn named<T: Copy>(input: &mut Folded<'_>, table: &[(T, &str)]) -> PResult<T> {
 fn name_of<T: PartialEq>(value: T, table: &[(T, &'static str)]) -> &'static str {
     let entry = table.iter().find(|(v, _)| *v == value);
     entry.expect("the table is exhaustive").1
+}
+
+const SKIPS: [(Skip, &str); 3] = [
+    (Skip::Omit, "OMIT"),
+    (Skip::Backward, "BACKWARD"),
+    (Skip::Forward, "FORWARD"),
+];
+
+fn month_num(input: &mut Folded<'_>) -> PResult<MonthNum> {
+    let number = uint(input)?;
+    let month = match input.peek_token() {
+        Some(b'L' | b'l') => {
+            input.next_token();
+            MonthNum::leap(number)
+        }
+        _ => MonthNum::regular(number),
+    };
+    month.ok_or(WireError::IMPOSSIBLE)
 }
 
 fn weekday_num(input: &mut Folded<'_>) -> PResult<WeekdayNum> {
@@ -186,17 +206,43 @@ impl Parts {
                 fill(&mut self.by_week_no, weeks)
             }
             "BYMONTH" => {
-                let months = set(input, |n| Month::new(n).ok(), MonthSet::set)?;
+                let mut months = MonthSet::default();
+                loop {
+                    months.set(month_num(input)?);
+                    if !eat(input, b',') {
+                        break;
+                    }
+                }
                 fill(&mut self.by_month, months)
             }
+            "RSCALE" => {
+                let calendar = token(input)?;
+                let calendar = Name::new(&calendar).expect("the token is a name");
+                fill(&mut self.calendar, calendar.into())
+            }
+            "SKIP" => fill(&mut self.skip, named(input, &SKIPS)?),
             "BYSETPOS" => fill(&mut self.by_set_pos, year_days(input)?),
             "WKST" => fill(&mut self.week_start, named(input, &WEEKDAYS)?),
             _ => Err(WireError::from_input(&start)),
         }
     }
 
-    /// Assembles a rule, provided that it has a frequency which permits its BYxxx parts.
+    /// Assembles a rule, provided that it has a frequency which permits its BYxxx parts, and that its
+    /// months exist in its calendar system.
     fn finish(self) -> Option<RRule> {
+        // SKIP is not permitted without RSCALE, but can then only refer to the Gregorian calendar.
+        let gregorian = || Name::new("GREGORIAN").expect("this is a name").into();
+        let calendar = self.calendar.or_else(|| self.skip.map(|_| gregorian()));
+        let rscale = calendar.map(|calendar| RScale {
+            calendar,
+            skip: self.skip.unwrap_or_default(),
+        });
+        let is_gregorian = rscale.as_ref().is_none_or(RScale::is_gregorian);
+        let mut months = self.by_month.iter().flat_map(MonthSet::iter);
+        if is_gregorian && months.any(|month| month.to_gregorian().is_none()) {
+            return None;
+        }
+
         let (by_month_day, by_year_day) = (self.by_month_day, self.by_year_day);
         let freq = match (self.freq?, by_month_day, by_year_day, self.by_week_no) {
             (Freq::Secondly, by_month_day, by_year_day, None) => {
@@ -247,11 +293,31 @@ impl Parts {
             interval: self.interval,
             termination: self.termination,
             week_start: self.week_start,
+            rscale,
         })
     }
 }
 
 impl WireValue for RRule {
+    const VALUE_TYPE: &'static str = "RECUR";
+
+    fn is_strict(text: &str) -> bool {
+        let mut names = text
+            .split(';')
+            .map(|part| part.split('=').next().unwrap_or(part));
+        let has = |expected: &str| {
+            let mut names = names.clone();
+            names.any(|name| name.eq_ignore_ascii_case(expected))
+        };
+        let has_skip_alone = has("SKIP") && !has("RSCALE");
+        // FREQ must come first for the sake of older software, but every example of RSCALE has it
+        // come before FREQ.
+        let starts_correctly = names.next().is_some_and(|name| {
+            name.eq_ignore_ascii_case("FREQ") || name.eq_ignore_ascii_case("RSCALE")
+        });
+        starts_correctly && !has_skip_alone && !text.ends_with(';')
+    }
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         let mut parts = Parts::default();
         loop {
@@ -267,6 +333,12 @@ impl WireValue for RRule {
     fn write(&self, out: &mut String) {
         let freq = Freq::from(&self.freq);
         push!(out, "FREQ={}", name_of(freq, &FREQUENCIES));
+        if let Some(rscale) = &self.rscale {
+            push!(out, ";RSCALE={}", rscale.calendar.as_str());
+            if rscale.skip != Skip::default() {
+                push!(out, ";SKIP={}", rscale.skip);
+            }
+        }
         if let Some(interval) = self.interval {
             push!(out, ";INTERVAL={}", interval.get());
         }
@@ -290,8 +362,7 @@ impl WireValue for RRule {
         let core = &self.core_by_rules;
 
         if let Some(set) = &core.by_month {
-            let months = Month::iter().filter(|&month| set.get(month));
-            write_part(out, "BYMONTH", months.map(|month| month as u8));
+            write_part(out, "BYMONTH", set.iter());
         }
         if let Some(set) = by_week_no {
             let weeks = signed(53).filter(|&(sign, n)| {
@@ -362,7 +433,10 @@ mod tests {
     use proptest::{collection::vec, option, prelude::*, sample::select};
 
     use super::*;
-    use crate::{error::ReadErrorKind, value::parse_all};
+    use crate::{
+        error::ReadErrorKind,
+        value::{Month, parse_all},
+    };
 
     fn parse(source: &str) -> Result<RRule, ReadErrorKind> {
         parse_all(Folded(source.as_bytes()), RRule::parse)
@@ -383,12 +457,11 @@ mod tests {
         assert_eq!(rule.interval.unwrap().get().get(), 2);
         assert_eq!(rule.termination, None);
         assert_eq!(rule.week_start, None);
+        assert_eq!(rule.rscale, None);
 
         let by = rule.core_by_rules;
-        let months: Vec<_> = Month::iter()
-            .filter(|&m| by.by_month.unwrap().get(m))
-            .collect();
-        assert_eq!(months, [Month::Jan]);
+        let months: Vec<_> = by.by_month.unwrap().iter().collect();
+        assert_eq!(months, [MonthNum::from(Month::Jan)]);
         let hours: Vec<_> = Hour::iter()
             .filter(|&h| by.by_hour.unwrap().get(h))
             .collect();
@@ -414,6 +487,24 @@ mod tests {
             ("wkst=su;freq=weekly;", "FREQ=WEEKLY;WKST=SU"),
             ("COUNT=010;FREQ=DAILY", "FREQ=DAILY;COUNT=10"),
             ("FREQ=DAILY;UNTIL=20200101", "FREQ=DAILY;UNTIL=20200101"),
+            // From RFC 7529, sections 4.3.2 and 4.3.3.
+            (
+                "RSCALE=ETHIOPIC;FREQ=MONTHLY;BYMONTH=13",
+                "FREQ=MONTHLY;RSCALE=ETHIOPIC;BYMONTH=13",
+            ),
+            (
+                "RSCALE=HEBREW;FREQ=YEARLY;BYMONTH=6,5l,5;BYMONTHDAY=8;SKIP=FORWARD",
+                "FREQ=YEARLY;RSCALE=HEBREW;SKIP=FORWARD;BYMONTH=5,5L,6;BYMONTHDAY=8",
+            ),
+            (
+                "RSCALE=x-mine;FREQ=DAILY;SKIP=OMIT",
+                "FREQ=DAILY;RSCALE=x-mine",
+            ),
+            // Not permitted, but unambiguous.
+            (
+                "FREQ=YEARLY;SKIP=FORWARD",
+                "FREQ=YEARLY;RSCALE=GREGORIAN;SKIP=FORWARD",
+            ),
             (
                 "FREQ=MONTHLY;BYMONTHDAY=-1,+15,2",
                 "FREQ=MONTHLY;BYMONTHDAY=2,15,-1",
@@ -445,6 +536,10 @@ mod tests {
             "FREQ=DAILY;BYMINUTE=-1",
             "FREQ=DAILY;BYSECOND=61",
             "FREQ=DAILY;BYMONTH=13",
+            "FREQ=DAILY;BYMONTH=5L",
+            "FREQ=DAILY;RSCALE=gregorian;BYMONTH=5L",
+            "FREQ=DAILY;RSCALE=CHINESE;BYMONTH=14",
+            "FREQ=DAILY;RSCALE=CHINESE;RSCALE=CHINESE",
             "FREQ=MONTHLY;BYMONTHDAY=0",
             "FREQ=MONTHLY;BYDAY=54MO",
             "FREQ=MONTHLY;BYSETPOS=367",
@@ -458,6 +553,8 @@ mod tests {
             ("FREQ=DAILY;COUNT=x", 17),
             ("FREQ=DAILY;X-FOO=1", 11),
             ("FREQ=DAILY;;", 11),
+            ("FREQ=DAILY;RSCALE=", 18),
+            ("FREQ=DAILY;RSCALE=CHINESE;SKIP=x", 31),
             ("FREQ=DAILY;BYDAY=MO,", 20),
         ] {
             assert_eq!(

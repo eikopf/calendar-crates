@@ -46,6 +46,12 @@ pub trait ParamCodec {
     type Value<'t>;
 
     #[doc(hidden)]
+    const IS_LIST: bool;
+
+    #[doc(hidden)]
+    const IS_QUOTED: bool;
+
+    #[doc(hidden)]
     fn read(param: Param<'_>) -> Result<Self::Value<'_>, ReadErrorKind>;
 
     #[doc(hidden)]
@@ -54,6 +60,10 @@ pub trait ParamCodec {
 
 /// A codec for a parameter with a single value, or for one item of a [`List`].
 pub trait ItemCodec: sealed::Sealed {
+    /// Whether the value must always be quoted.
+    #[doc(hidden)]
+    const IS_QUOTED: bool = false;
+
     /// The typed value, which may borrow from the parameter.
     type Value<'t>;
 
@@ -73,6 +83,9 @@ const SYNTAX_ERROR: ReadErrorKind = ReadErrorKind::Syntax { offset: 0 };
 impl<C: ItemCodec> ParamCodec for C {
     type Value<'t> = C::Value<'t>;
 
+    const IS_LIST: bool = false;
+    const IS_QUOTED: bool = C::IS_QUOTED;
+
     fn read(param: Param<'_>) -> Result<Self::Value<'_>, ReadErrorKind> {
         C::decode(param.text()?).ok_or(SYNTAX_ERROR)
     }
@@ -88,6 +101,9 @@ pub struct List<C>(PhantomData<C>);
 
 impl<C: ItemCodec> ParamCodec for List<C> {
     type Value<'t> = Vec<C::Value<'t>>;
+
+    const IS_LIST: bool = true;
+    const IS_QUOTED: bool = C::IS_QUOTED;
 
     fn read(param: Param<'_>) -> Result<Self::Value<'_>, ReadErrorKind> {
         param
@@ -124,6 +140,8 @@ pub enum UriRef {}
 
 impl sealed::Sealed for UriRef {}
 impl ItemCodec for UriRef {
+    const IS_QUOTED: bool = true;
+
     type Value<'t> = Cow<'t, Uri>;
 
     fn decode(text: Cow<'_, str>) -> Option<Self::Value<'_>> {
@@ -231,8 +249,65 @@ impl ItemCodec for MediaType {
     }
 }
 
+/// What is known about a parameter.
+pub(crate) struct Checked {
+    pub(crate) name: &'static str,
+    /// The properties for which the parameter is defined, or `None` if it may occur on any.
+    pub(crate) properties: Option<&'static [&'static str]>,
+    /// Whether the value conforms to the grammar, if it can be read at all.
+    pub(crate) conforms: Result<bool, ReadErrorKind>,
+}
+
+/// The properties whose value is a calendar user address.
+const ADDRESSES: [&str; 3] = ["ATTENDEE", "ORGANIZER", "CALENDAR-ADDRESS"];
+
+/// The properties whose value is text in some language.
+const TEXTS: [&str; 14] = [
+    "ATTENDEE",
+    "CATEGORIES",
+    "COMMENT",
+    "CONFERENCE",
+    "CONTACT",
+    "DESCRIPTION",
+    "LOCATION",
+    "NAME",
+    "ORGANIZER",
+    "REQUEST-STATUS",
+    "RESOURCES",
+    "STYLED-DESCRIPTION",
+    "SUMMARY",
+    "TZNAME",
+];
+
+/// The properties which may have an alternative representation.
+const REPRESENTABLE: [&str; 9] = [
+    "COMMENT",
+    "CONTACT",
+    "DESCRIPTION",
+    "IMAGE",
+    "LOCATION",
+    "NAME",
+    "RESOURCES",
+    "STYLED-DESCRIPTION",
+    "SUMMARY",
+];
+
+/// The properties which refer to or contain a typed object.
+const OBJECTS: [&str; 4] = ["ATTACH", "IMAGE", "STRUCTURED-DATA", "STYLED-DESCRIPTION"];
+
+/// The properties which may be relative to a time zone.
+pub(crate) const ZONED: [&str; 6] = [
+    "DTSTART",
+    "DTEND",
+    "DUE",
+    "RECURRENCE-ID",
+    "EXDATE",
+    "RDATE",
+];
+
+// A property is listed if either its own definition or that of the parameter permits it.
 macro_rules! params {
-    ($($kind:ident = $name:literal as $codec:ty;)+) => {$(
+    ($($kind:ident = $name:literal as $codec:ty $(, on $properties:expr)?;)+) => {$(
         #[doc = concat!("`", $name, "`")]
         #[derive(Debug, Clone, Copy)]
         pub enum $kind {}
@@ -241,36 +316,58 @@ macro_rules! params {
             const NAME: &'static str = $name;
             type Codec = $codec;
         }
-    )+};
+    )+
+
+        /// Checks a parameter, or returns `None` if it is unknown.
+        pub(crate) fn check(param: Param<'_>) -> Option<Checked> {
+            fn check<C: ParamCodec>(param: Param<'_>) -> Result<bool, ReadErrorKind> {
+                C::read(param)?;
+                let is_single = C::IS_LIST || param.values().count() == 1;
+                Ok(is_single && (!C::IS_QUOTED || param.is_quoted()))
+            }
+
+            $(if param.is_named($name) {
+                #[allow(unused_mut, unused_assignments)]
+                let mut properties = None;
+                $(properties = Some(&$properties[..]);)?
+                return Some(Checked {
+                    name: $name,
+                    properties,
+                    conforms: check::<$codec>(param),
+                });
+            })+
+            None
+        }
+    };
 }
 
 params! {
     // RFC 5545
-    AltRep = "ALTREP" as UriRef;
-    CommonName = "CN" as Text;
-    CuType = "CUTYPE" as Extensible<CalendarUserType>;
-    DelegatedFrom = "DELEGATED-FROM" as List<UriRef>;
-    DelegatedTo = "DELEGATED-TO" as List<UriRef>;
-    Dir = "DIR" as UriRef;
-    FbType = "FBTYPE" as Extensible<FreeBusyType>;
-    FmtType = "FMTTYPE" as MediaType;
-    Language = "LANGUAGE" as Exactly<LanguageTag>;
-    Member = "MEMBER" as List<UriRef>;
-    PartStat = "PARTSTAT" as Extensible<ParticipationStatus>;
-    Range = "RANGE" as RangeValue;
-    Related = "RELATED" as Exactly<TriggerRelation>;
-    RelType = "RELTYPE" as Extensible<RelationshipType>;
-    Role = "ROLE" as Extensible<ParticipationRole>;
-    Rsvp = "RSVP" as Boolean;
-    SentBy = "SENT-BY" as UriRef;
-    TzId = "TZID" as Text;
+    AltRep = "ALTREP" as UriRef, on REPRESENTABLE;
+    CommonName = "CN" as Text, on ADDRESSES;
+    CuType = "CUTYPE" as Extensible<CalendarUserType>, on ADDRESSES;
+    DelegatedFrom = "DELEGATED-FROM" as List<UriRef>, on ADDRESSES;
+    DelegatedTo = "DELEGATED-TO" as List<UriRef>, on ADDRESSES;
+    Dir = "DIR" as UriRef, on ADDRESSES;
+    FbType = "FBTYPE" as Extensible<FreeBusyType>, on ["FREEBUSY"];
+    FmtType = "FMTTYPE" as MediaType, on OBJECTS;
+    Language = "LANGUAGE" as Exactly<LanguageTag>, on TEXTS;
+    Member = "MEMBER" as List<UriRef>, on ADDRESSES;
+    PartStat = "PARTSTAT" as Extensible<ParticipationStatus>, on ADDRESSES;
+    Range = "RANGE" as RangeValue, on ["RECURRENCE-ID"];
+    Related = "RELATED" as Exactly<TriggerRelation>, on ["TRIGGER"];
+    RelType = "RELTYPE" as Extensible<RelationshipType>, on ["RELATED-TO"];
+    Role = "ROLE" as Extensible<ParticipationRole>, on ADDRESSES;
+    Rsvp = "RSVP" as Boolean, on ADDRESSES;
+    SentBy = "SENT-BY" as UriRef, on ADDRESSES;
+    TzId = "TZID" as Text, on ZONED;
     // RFC 7986
-    Display = "DISPLAY" as List<Extensible<DisplayType>>;
-    Email = "EMAIL" as Text;
-    Feature = "FEATURE" as List<Extensible<FeatureType>>;
+    Display = "DISPLAY" as List<Extensible<DisplayType>>, on ["IMAGE"];
+    Email = "EMAIL" as Text, on ["ATTENDEE", "ORGANIZER"];
+    Feature = "FEATURE" as List<Extensible<FeatureType>>, on ["CONFERENCE"];
     Label = "LABEL" as Text;
     // RFC 9073
     Derived = "DERIVED" as Boolean;
     Order = "ORDER" as Exactly<PositiveInteger>;
-    Schema = "SCHEMA" as UriRef;
+    Schema = "SCHEMA" as UriRef, on ["STRUCTURED-DATA"];
 }

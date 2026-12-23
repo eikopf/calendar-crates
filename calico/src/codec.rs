@@ -46,9 +46,14 @@ impl Encoded {
     fn base64(data: &[u8]) -> Self {
         Self {
             value_type: Some("BINARY".into()),
-            params: encode_param("ENCODING", ["BASE64".into()]),
+            params: encode_param("ENCODING", ["BASE64".into()], false),
             value: BASE64_STANDARD.encode(data),
         }
+    }
+
+    /// The value type which must be declared, if any.
+    pub(crate) fn value_type(self) -> Option<Cow<'static, str>> {
+        self.value_type
     }
 
     fn typed(mut self, value_type: impl Into<Cow<'static, str>>) -> Self {
@@ -64,6 +69,17 @@ impl Encoded {
 pub trait Codec: sealed::Sealed {
     /// The typed value, which may borrow from the property.
     type Value<'t>;
+
+    /// The value types which may be declared, but need not be, for a value whose encoding does not
+    /// call for any particular one. The first is the most typical.
+    #[doc(hidden)]
+    const DEFAULT_TYPES: &'static [&'static str];
+
+    /// Returns `true` iff a property which can be read has a value that conforms to the grammar.
+    #[doc(hidden)]
+    fn is_strict(_property: &Property<'_>) -> bool {
+        true
+    }
 
     #[doc(hidden)]
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind>;
@@ -110,7 +126,7 @@ pub(crate) fn encode<C: Codec>(
         value,
     } = C::write(value);
     if let Some(value_type) = value_type.or(explicit_value_type.map(Cow::Borrowed)) {
-        params += &encode_param("VALUE", [value_type]);
+        params += &encode_param("VALUE", [value_type], false);
     }
     Property::from_encoded(name, &params, &value)
 }
@@ -174,6 +190,22 @@ fn encode_text(text: &str) -> String {
     out
 }
 
+/// Returns `true` iff text conforms to RFC 5545 §3.3.11, given that `separators` need not be escaped.
+fn is_strict_text(span: Folded<'_>, separators: &[u8]) -> bool {
+    let mut bytes = span.tokens().map(|(_, b)| b);
+    while let Some(b) = bytes.next() {
+        let conforms = match b {
+            b'\\' => matches!(bytes.next(), Some(b'\\' | b';' | b',' | b'n' | b'N')),
+            b';' | b',' => separators.contains(&b),
+            b => b == b'\t' || !b.is_ascii_control(),
+        };
+        if !conforms {
+            return false;
+        }
+    }
+    true
+}
+
 /// Splits text at unescaped separators.
 fn split_text(span: Folded<'_>, separator: u8) -> impl Iterator<Item = Folded<'_>> {
     let mut escaped = false;
@@ -193,6 +225,12 @@ impl sealed::Sealed for Text {}
 impl Codec for Text {
     type Value<'t> = Cow<'t, str>;
 
+    const DEFAULT_TYPES: &'static [&'static str] = &["TEXT"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        is_strict_text(property.value(), b"")
+    }
+
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         Ok(decode_text(property.value())?)
     }
@@ -209,6 +247,12 @@ pub enum TextList {}
 impl sealed::Sealed for TextList {}
 impl Codec for TextList {
     type Value<'t> = Vec<Cow<'t, str>>;
+
+    const DEFAULT_TYPES: &'static [&'static str] = &["TEXT"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        is_strict_text(property.value(), b",")
+    }
 
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         split_text(property.value(), b',')
@@ -230,6 +274,12 @@ impl sealed::Sealed for UidText {}
 impl Codec for UidText {
     type Value<'t> = Cow<'t, value::Uid>;
 
+    const DEFAULT_TYPES: &'static [&'static str] = &["TEXT"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        is_strict_text(property.value(), b"")
+    }
+
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         Ok(value::Uid::from_cow(decode_text(property.value())?))
     }
@@ -247,6 +297,15 @@ impl sealed::Sealed for UriRef {}
 impl Codec for UriRef {
     type Value<'t> = Cow<'t, Uri>;
 
+    const DEFAULT_TYPES: &'static [&'static str] = &["URI", "CAL-ADDRESS"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        property.value().to_str().is_ok_and(|uri| {
+            let is_visible = |c: char| !c.is_ascii_control() && c != ' ';
+            uri.chars().all(is_visible) && calendar_types::string::Uri::new(&uri).is_ok()
+        })
+    }
+
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         Ok(Uri::from_cow(property.value().to_str()?))
     }
@@ -263,6 +322,13 @@ pub enum RequestStatus {}
 impl sealed::Sealed for RequestStatus {}
 impl Codec for RequestStatus {
     type Value<'t> = value::RequestStatus;
+
+    const DEFAULT_TYPES: &'static [&'static str] = &["TEXT"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        let span = property.value();
+        is_strict_text(span, b";") && matches!(split_text(span, b';').count(), 2 | 3)
+    }
 
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         let span = property.value();
@@ -308,6 +374,13 @@ impl<T> sealed::Sealed for Wire<T> {}
 impl<T: WireValue> Codec for Wire<T> {
     type Value<'t> = T;
 
+    const DEFAULT_TYPES: &'static [&'static str] = &[T::VALUE_TYPE];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        let value = property.raw_value();
+        str::from_utf8(&value).is_ok_and(T::is_strict)
+    }
+
     fn read(property: &Property<'_>) -> Result<T, ReadErrorKind> {
         parse_all(property.value(), T::parse)
     }
@@ -328,6 +401,8 @@ pub enum Timestamp {}
 impl sealed::Sealed for Timestamp {}
 impl Codec for Timestamp {
     type Value<'t> = DateTime<Utc>;
+
+    const DEFAULT_TYPES: &'static [&'static str] = &["DATE-TIME"];
 
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         parse_all(property.value(), DateTime::<Utc>::parse)
@@ -353,6 +428,8 @@ pub enum DateOrDateTime {}
 impl sealed::Sealed for DateOrDateTime {}
 impl Codec for DateOrDateTime {
     type Value<'t> = DateTimeOrDate;
+
+    const DEFAULT_TYPES: &'static [&'static str] = &["DATE-TIME"];
 
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         parse_all(property.value(), DateTimeOrDate::parse)
@@ -381,6 +458,8 @@ impl sealed::Sealed for ExDates {}
 impl Codec for ExDates {
     type Value<'t> = ExDateSeq;
 
+    const DEFAULT_TYPES: &'static [&'static str] = &["DATE-TIME"];
+
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         let span = property.value();
         if first_item_contains(span, b'T') {
@@ -405,6 +484,13 @@ pub enum RDates {}
 impl sealed::Sealed for RDates {}
 impl Codec for RDates {
     type Value<'t> = RDateSeq;
+
+    const DEFAULT_TYPES: &'static [&'static str] = &["DATE-TIME"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        let value = property.raw_value();
+        str::from_utf8(&value).is_ok_and(Vec::<value::Period>::is_strict)
+    }
 
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         let span = property.value();
@@ -434,6 +520,14 @@ impl sealed::Sealed for TriggerTime {}
 impl Codec for TriggerTime {
     type Value<'t> = TriggerValue;
 
+    const DEFAULT_TYPES: &'static [&'static str] = &["DURATION"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        let value = property.raw_value();
+        str::from_utf8(&value)
+            .is_ok_and(|text| !text.contains('P') || value::SignedDuration::is_strict(text))
+    }
+
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         let span = property.value();
         if span.0.contains(&b'P') {
@@ -456,12 +550,12 @@ impl Codec for TriggerTime {
 // ============================================================================
 
 /// Returns the value of a parameter which is not a list.
-fn param_text<'t>(property: &'t Property<'_>, name: &str) -> Option<Cow<'t, str>> {
+pub(crate) fn param_text<'t>(property: &'t Property<'_>, name: &str) -> Option<Cow<'t, str>> {
     let param = property.params().find(|param| param.is_named(name))?;
     param.text().ok()
 }
 
-fn is_binary(property: &Property<'_>) -> bool {
+pub(crate) fn is_binary(property: &Property<'_>) -> bool {
     let is = |name, expected| {
         param_text(property, name).is_some_and(|value| value.eq_ignore_ascii_case(expected))
     };
@@ -490,6 +584,12 @@ impl sealed::Sealed for UriOrBinary {}
 impl Codec for UriOrBinary {
     type Value<'t> = Attachment<'t>;
 
+    const DEFAULT_TYPES: &'static [&'static str] = &["URI"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        is_binary(property) || UriRef::is_strict(property)
+    }
+
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         if is_binary(property) {
             decode_base64(property).map(Attachment::Binary)
@@ -513,6 +613,17 @@ pub enum Structured {}
 impl sealed::Sealed for Structured {}
 impl Codec for Structured {
     type Value<'t> = value::StructuredData<'t>;
+
+    const DEFAULT_TYPES: &'static [&'static str] = &["TEXT"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        match Self::read(property) {
+            Ok(value::StructuredData::Text(_)) => Text::is_strict(property),
+            Ok(value::StructuredData::Uri(_)) => UriRef::is_strict(property),
+            Ok(value::StructuredData::Binary(_)) => true,
+            Err(_) => false,
+        }
+    }
 
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         if is_binary(property) {
@@ -542,6 +653,16 @@ pub enum Styled {}
 impl sealed::Sealed for Styled {}
 impl Codec for Styled {
     type Value<'t> = StyledDescription<'t>;
+
+    const DEFAULT_TYPES: &'static [&'static str] = &["TEXT"];
+
+    fn is_strict(property: &Property<'_>) -> bool {
+        match Self::read(property) {
+            Ok(StyledDescription::Text(_)) => Text::is_strict(property),
+            Ok(StyledDescription::Uri(_)) => UriRef::is_strict(property),
+            Ok(StyledDescription::Other { .. }) | Err(_) => false,
+        }
+    }
 
     fn read<'t>(property: &'t Property<'_>) -> Result<Self::Value<'t>, ReadErrorKind> {
         match param_text(property, "VALUE") {

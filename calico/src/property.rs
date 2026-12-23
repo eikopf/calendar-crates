@@ -24,7 +24,10 @@ pub use crate::codec::{
     Structured, Styled, Text, TextList, Timestamp, TriggerTime, UidText, UriOrBinary, UriRef, Wire,
 };
 use crate::{
+    codec,
     component::{self as comp, ComponentKind},
+    line::Property,
+    validate::ViolationKind,
     value::{
         self, AlarmAction, ClassValue, Css3Color, Gregorian, Integer, Percent, Period,
         ProximityValue, SignedDuration, TimeTransparency, Token, UtcOffset, recurrence,
@@ -48,6 +51,74 @@ pub trait OnceIn<C: ComponentKind>: PropertyKind {}
 /// A property which may occur any number of times in the component `C`.
 pub trait ManyIn<C: ComponentKind>: PropertyKind {}
 
+/// A property whose occurrences in the component `C` are verified by
+/// [`View::check`](crate::View::check). This applies to every property which `calico` defines.
+pub trait CheckedIn<C: ComponentKind>: PropertyKind + sealed::Sealed<C> {}
+
+/// A property which must occur exactly once in the component `C`.
+pub trait RequiredIn<C: ComponentKind>: OnceIn<C> + CheckedIn<C> {}
+
+mod sealed {
+    pub trait Sealed<C> {}
+}
+
+/// How often a property may occur in some component.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Multiplicity {
+    Required,
+    Once,
+    Many,
+}
+
+/// What is known about a property in some component.
+pub(crate) struct Rule {
+    pub(crate) name: &'static str,
+    pub(crate) multiplicity: Multiplicity,
+    /// Reports every violation in a single occurrence.
+    pub(crate) check: fn(&Property<'_>, &mut dyn FnMut(ViolationKind)),
+}
+
+impl Rule {
+    const fn new<P: PropertyKind>(multiplicity: Multiplicity) -> Self {
+        Self {
+            name: P::NAME,
+            multiplicity,
+            check: check::<P>,
+        }
+    }
+}
+
+fn check<P: PropertyKind>(property: &Property<'_>, report: &mut dyn FnMut(ViolationKind)) {
+    let name = P::NAME;
+    let value = match P::Codec::read(property) {
+        Ok(value) => value,
+        Err(kind) => return report(ViolationKind::UnreadableProperty { name, kind }),
+    };
+    if !P::Codec::is_strict(property) {
+        report(ViolationKind::NonconformingValue { name });
+    }
+
+    let declared = codec::param_text(property, "VALUE");
+    let required = P::Codec::write(&value).value_type();
+    let required = required.or(P::EXPLICIT_VALUE_TYPE.map(Into::into));
+    let is_correct = match (&declared, &required) {
+        (Some(declared), Some(required)) => declared.eq_ignore_ascii_case(required),
+        (Some(declared), None) => {
+            let mut types = P::Codec::DEFAULT_TYPES.iter();
+            types.any(|ty| declared.eq_ignore_ascii_case(ty))
+        }
+        (None, Some(_)) => false,
+        (None, None) => true,
+    };
+    if !is_correct {
+        report(ViolationKind::WrongValueType {
+            name,
+            declared: declared.map(Into::into),
+            actual: required.map_or(P::Codec::DEFAULT_TYPES[0].into(), Into::into),
+        });
+    }
+}
+
 macro_rules! properties {
     ($($kind:ident = $name:literal as $codec:ty $(, VALUE = $value_type:literal)?;)+) => {$(
         #[doc = concat!("`", $name, "`")]
@@ -59,16 +130,55 @@ macro_rules! properties {
             $(const EXPLICIT_VALUE_TYPE: Option<&'static str> = Some($value_type);)?
             type Codec = $codec;
         }
-    )+};
+    )+
+
+        /// Returns the canonical form of a property name, or `None` if it is unknown.
+        pub(crate) fn known_name(property: &Property<'_>) -> Option<&'static str> {
+            [$($name),+].into_iter().find(|name| property.is_named(name))
+        }
+    };
 }
 
 macro_rules! contents {
     ($(
-        $component:ident { once: $($once:ident),+; $(many: $($many:ident),+;)? }
-    )+) => {$(
-        $(impl OnceIn<comp::$component> for $once {})+
-        $($(impl ManyIn<comp::$component> for $many {})+)?
-    )+};
+        $component:ident {
+            required: $($required:ident),+;
+            $(once: $($once:ident),+;)?
+            $(many: $($many:ident),+;)?
+        }
+    )+) => {
+        $(
+            $(
+                impl OnceIn<comp::$component> for $required {}
+                impl sealed::Sealed<comp::$component> for $required {}
+                impl CheckedIn<comp::$component> for $required {}
+                impl RequiredIn<comp::$component> for $required {}
+            )+
+            $($(
+                impl OnceIn<comp::$component> for $once {}
+                impl sealed::Sealed<comp::$component> for $once {}
+                impl CheckedIn<comp::$component> for $once {}
+            )+)?
+            $($(
+                impl ManyIn<comp::$component> for $many {}
+                impl sealed::Sealed<comp::$component> for $many {}
+                impl CheckedIn<comp::$component> for $many {}
+            )+)?
+        )+
+
+        /// Returns the properties of a component, or `None` if it is unknown.
+        pub(crate) fn rules_for(component: &str) -> Option<&'static [Rule]> {
+            $(if component.eq_ignore_ascii_case(comp::$component::NAME) {
+                const RULES: &[Rule] = &[
+                    $(Rule::new::<$required>(Multiplicity::Required),)+
+                    $($(Rule::new::<$once>(Multiplicity::Once),)+)?
+                    $($(Rule::new::<$many>(Multiplicity::Many),)+)?
+                ];
+                return Some(RULES);
+            })+
+            None
+        }
+    };
 }
 
 type Extensible<T> = Wire<Token<T, Box<value::Name>>>;
@@ -129,7 +239,7 @@ properties! {
     Image = "IMAGE" as UriOrBinary, VALUE = "URI";
     Name = "NAME" as Text;
     RefreshInterval = "REFRESH-INTERVAL" as Wire<SignedDuration>, VALUE = "DURATION";
-    Source = "SOURCE" as UriRef, VALUE = "URI";
+    Source = "SOURCE" as UriRef;
     // RFC 9073
     CalendarAddress = "CALENDAR-ADDRESS" as UriRef;
     LocationType = "LOCATION-TYPE" as TextList;
@@ -144,62 +254,70 @@ properties! {
 
 contents! {
     Calendar {
-        once: CalScale, Color, LastModified, Method, ProdId, RefreshInterval, Source, Uid, Url,
-            Version;
-        many: Name, Categories, Description, Image;
+        required: ProdId, Version;
+        once: CalScale, Color, LastModified, Method, RefreshInterval, Source, Uid, Url;
+        many: Categories, Description, Image, Name, StructuredData;
     }
     Event {
-        once: Class, Color, Created, Description, DtEnd, DtStamp, DtStart, Duration, Geo,
-            LastModified, Location, Organizer, Priority, RecurrenceId, Sequence, Status, Summary,
-            Transp, Uid, Url;
+        required: DtStamp, Uid;
+        once: Class, Color, Created, Description, DtEnd, DtStart, Duration, Geo, LastModified,
+            Location, Organizer, Priority, RecurrenceId, Sequence, Status, Summary, Transp, Url;
         many: Attach, Attendee, Categories, Comment, Conference, Contact, ExDate, ExRule, Image,
             RDate, RRule, RelatedTo, RequestStatus, Resources, StructuredData, StyledDescription;
     }
     Todo {
-        once: Class, Color, Completed, Created, Description, DtStamp, DtStart, Due, Duration, Geo,
+        required: DtStamp, Uid;
+        once: Class, Color, Completed, Created, Description, DtStart, Due, Duration, Geo,
             LastModified, Location, Organizer, PercentComplete, Priority, RecurrenceId, Sequence,
-            Status, Summary, Uid, Url;
+            Status, Summary, Url;
         many: Attach, Attendee, Categories, Comment, Conference, Contact, ExDate, ExRule, Image,
             RDate, RRule, RelatedTo, RequestStatus, Resources, StructuredData, StyledDescription;
     }
     Journal {
-        once: Class, Color, Created, DtStamp, DtStart, LastModified, Organizer, RecurrenceId,
-            Sequence, Status, Summary, Uid, Url;
+        required: DtStamp, Uid;
+        once: Class, Color, Created, DtStart, LastModified, Organizer, RecurrenceId, Sequence,
+            Status, Summary, Url;
         many: Attach, Attendee, Categories, Comment, Contact, Description, ExDate, ExRule, Image,
             RDate, RRule, RelatedTo, RequestStatus, StructuredData, StyledDescription;
     }
     FreeBusy {
-        once: Contact, DtEnd, DtStamp, DtStart, Organizer, Uid, Url;
+        required: DtStamp, Uid;
+        once: Contact, DtEnd, DtStart, Organizer, Url;
         many: Attendee, Comment, FreeBusy, RequestStatus, StructuredData, StyledDescription;
     }
     TimeZone {
-        once: LastModified, TzId, TzUrl;
+        required: TzId;
+        once: LastModified, TzUrl;
+        many: StructuredData;
     }
     Standard {
-        once: DtStart, TzOffsetFrom, TzOffsetTo;
-        many: Comment, RDate, RRule, TzName;
+        required: DtStart, TzOffsetFrom, TzOffsetTo;
+        many: Comment, RDate, RRule, StructuredData, TzName;
     }
     Daylight {
-        once: DtStart, TzOffsetFrom, TzOffsetTo;
-        many: Comment, RDate, RRule, TzName;
+        required: DtStart, TzOffsetFrom, TzOffsetTo;
+        many: Comment, RDate, RRule, StructuredData, TzName;
     }
     Alarm {
-        once: Acknowledged, Action, Description, Duration, Proximity, Repeat, Summary, Trigger,
-            Uid;
-        many: Attach, Attendee, RelatedTo;
+        required: Action, Trigger;
+        once: Acknowledged, Description, Duration, Proximity, Repeat, Summary, Uid;
+        many: Attach, Attendee, RelatedTo, StructuredData, StyledDescription;
     }
     Participant {
-        once: CalendarAddress, Created, Description, DtStamp, Geo, LastModified, ParticipantType,
-            Priority, Sequence, Status, Summary, Uid, Url;
+        required: ParticipantType, Uid;
+        once: CalendarAddress, Created, Description, DtStamp, Geo, LastModified, Priority,
+            Sequence, Status, Summary, Url;
         many: Attach, Categories, Comment, Contact, Location, RelatedTo, RequestStatus, Resources,
             StructuredData, StyledDescription;
     }
     Location {
-        once: Name, Description, Geo, LocationType, Uid, Url;
+        required: Uid;
+        once: Description, Geo, LocationType, Name;
         many: StructuredData;
     }
     Resource {
-        once: Name, Description, Geo, ResourceType, Uid;
+        required: Uid;
+        once: Description, Geo, Name, ResourceType;
         many: StructuredData;
     }
 }

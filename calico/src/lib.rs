@@ -10,6 +10,7 @@ mod line;
 pub mod param;
 pub mod property;
 mod storage;
+mod validate;
 pub mod value;
 mod view;
 
@@ -18,4 +19,5 @@ pub use error::{
     LineError, ReadError, ReadErrorKind, ReservedNameError, StructureError, StructureErrorKind,
 };
 pub use line::{Param, Property};
-pub use view::{Reading, View, ViewMut};
+pub use validate::{Level, Violation, ViolationKind};
+pub use view::{CheckedView, Reading, View, ViewMut};

@@ -35,7 +35,8 @@ use crate::{
         },
     },
 };
-use rfc5545_types::rrule::weekday_num_set::WeekdayNumSet;
+use rfc5545_types::rrule::{MonthNum, Skip, weekday_num_set::WeekdayNumSet};
+use rfc5545_types::string::Name;
 use rfc5545_types::time::DateTimeOrDate;
 
 type Token<T> = super::set::Token<T, Box<str>>;
@@ -866,12 +867,16 @@ impl<V: DestructibleJsonValue> TryFromJson<V> for RRule {
         let mut by_set_pos_val: Option<V> = None;
         let mut by_month_day_val: Option<V> = None;
         let mut by_year_day_val: Option<V> = None;
-        let mut by_week_no_val: Option<V> = None;
+                let mut by_week_no_val: Option<V> = None;
+        let mut rscale_val: Option<V> = None;
+        let mut skip_val: Option<V> = None;
 
         for (key, val) in obj.into_iter() {
             let k = <V::Object as JsonObject>::key_into_string(key);
             match k.as_str() {
-                "@type" | "rscale" | "skip" => {}
+                                "@type" => {}
+                "rscale" => rscale_val = Some(val),
+                "skip" => skip_val = Some(val),
                 "frequency" => frequency_val = Some(val),
                 "interval" => interval_val = Some(val),
                 "count" => count_val = Some(val),
@@ -1020,7 +1025,33 @@ impl<V: DestructibleJsonValue> TryFromJson<V> for RRule {
             Some(v) => Some(parse_by_week_no::<V>(v).map_err(|e| rrule_field_err("byWeekNo", e))?),
         };
 
+                // Parse rscale and skip. The calendar system defaults to Gregorian, so it is only omitted if
+        // neither is present.
+        let parse_string = |field, value: Option<V>| {
+            let value = value.map(|v| v.try_into_string()).transpose();
+            value.map_err(|e| {
+                rrule_field_err::<std::convert::Infallible>(field, TypeErrorOr::TypeError(e))
+            })
+        };
+        let calendar = parse_string("rscale", rscale_val)?;
+        let skip = parse_string("skip", skip_val)?;
+        let rscale = if calendar.is_some() || skip.is_some() {
+            let calendar = calendar.as_ref().map_or("gregorian", |s| s.as_ref());
+            Some(crate::model::rrule::RScale {
+                calendar: Name::new(calendar)
+                    .map_err(|_| rrule_invalid("rscale", calendar))?
+                    .into(),
+                skip: match skip {
+                    Some(skip) => skip.as_ref().parse().map_err(|_| rrule_invalid("skip", skip.as_ref()))?,
+                    None => Default::default(),
+                },
+            })
+        } else {
+            None
+        };
+
         // Build CoreByRules
+
         let core_by_rules = crate::model::rrule::CoreByRules {
             by_second,
             by_minute,
@@ -1077,8 +1108,9 @@ impl<V: DestructibleJsonValue> TryFromJson<V> for RRule {
             freq,
             core_by_rules,
             interval,
-            termination,
+                        termination,
             week_start,
+            rscale,
         })
     }
 }
@@ -1263,15 +1295,13 @@ fn parse_by_month<V: DestructibleJsonValue>(
     let arr = val.try_into_array().map_err(TypeErrorOr::from)?;
     let mut set = crate::model::rrule::MonthSet::default();
     for elem in arr.into_iter() {
-        let n = elem.try_as_unsigned_int().map_err(|e| match e {
-            TypeErrorOr::TypeError(t) => TypeErrorOr::TypeError(t),
-            TypeErrorOr::Other(_) => TypeErrorOr::Other(ByRuleParseError::InvalidValue),
-        })?;
-        let m = Month::new(
-            u8::try_from(n.get()).map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?,
-        )
-        .map_err(|_| TypeErrorOr::Other(ByRuleParseError::InvalidValue))?;
-        set.set(m);
+                // Months are strings, since leap months have a suffix.
+        let elem = elem.try_into_string().map_err(TypeErrorOr::from)?;
+        let month = match elem.as_ref().strip_suffix('L') {
+            Some(number) => number.parse().ok().and_then(MonthNum::leap),
+            None => elem.as_ref().parse().ok().and_then(MonthNum::regular),
+        };
+        set.set(month.ok_or(TypeErrorOr::Other(ByRuleParseError::InvalidValue))?);
     }
     Ok(set)
 }
@@ -4279,10 +4309,8 @@ fn serialize_hour_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::Hou
 
 fn serialize_month_set<V: ConstructibleJsonValue>(set: &rfc5545_types::rrule::MonthSet) -> V {
     let mut arr = V::Array::new();
-    for m in Month::iter() {
-        if set.get(m) {
-            arr.push(V::unsigned_int(UnsignedInt::new(m.number().get() as u64).unwrap()));
-        }
+        for month in set.iter() {
+        arr.push(V::string(month.to_string()));
     }
     V::array(arr)
 }
@@ -4360,7 +4388,17 @@ impl<V: ConstructibleJsonValue> IntoJson<V> for RRule {
         let mut obj = V::Object::new();
         obj.insert("@type".into(), V::str("RecurrenceRule"));
 
+                if let Some(rscale) = &self.rscale {
+            let calendar = rscale.calendar.as_str().to_ascii_lowercase();
+            obj.insert("rscale".into(), V::string(calendar));
+            if rscale.skip != Skip::default() {
+                let skip = rscale.skip.to_string().to_ascii_lowercase();
+                obj.insert("skip".into(), V::string(skip));
+            }
+        }
+
         // Frequency and freq-dependent by-rules
+
         let (freq_str, by_month_day, by_year_day, by_week_no) = match self.freq {
             rfc5545_types::rrule::FreqByRules::Secondly(r) => {
                 ("secondly", r.by_month_day, r.by_year_day, None)

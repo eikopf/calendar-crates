@@ -5,7 +5,7 @@ use calendar_types::time::{IsoWeek, Month};
 use calendar_types::time::Weekday;
 use rfc5545_types::rrule::{
     ByRuleBehavior, ByRuleName, Freq, Hour, HourSet, Interval, Minute, MinuteSet, MonthDay,
-    MonthDaySet, MonthDaySetIndex, MonthSet, Second, SecondSet, WeekNoSet, WeekNoSetIndex,
+    MonthDaySet, MonthDaySetIndex, MonthNum, MonthSet, Second, SecondSet, WeekNoSet, WeekNoSetIndex,
     YearDayNum,
 };
 use rfc5545_types::rrule::weekday_num_set::WeekdayNumSet;
@@ -211,22 +211,22 @@ fn hour_set_min_max_indices() {
 fn month_set_min_max_indices() {
     let mut set = MonthSet::default();
 
-    set.set(Month::Jan);
-    set.set(Month::Dec);
+    set.set(Month::Jan.into());
+    set.set(Month::Dec.into());
 
-    assert!(set.get(Month::Jan));
-    assert!(set.get(Month::Dec));
-    assert!(!set.get(Month::Jun));
+    assert!(set.get(Month::Jan.into()));
+    assert!(set.get(Month::Dec.into()));
+    assert!(!set.get(Month::Jun.into()));
 }
 
 #[test]
 fn month_set_all_months() {
     let mut set = MonthSet::default();
     for month in Month::iter() {
-        set.set(month);
+        set.set(month.into());
     }
     for month in Month::iter() {
-        assert!(set.get(month));
+        assert!(set.get(month.into()));
     }
 }
 
@@ -359,7 +359,7 @@ fn second_set_default_all_unset() {
 fn minute_set_default_all_unset() {
     let set = MinuteSet::default();
     for m in Minute::iter() {
-        assert!(!set.get(m));
+        assert!(!set.get(m.into()));
     }
 }
 
@@ -375,7 +375,7 @@ fn hour_set_default_all_unset() {
 fn month_set_default_all_unset() {
     let set = MonthSet::default();
     for m in Month::iter() {
-        assert!(!set.get(m));
+        assert!(!set.get(m.into()));
     }
 }
 
@@ -401,4 +401,36 @@ fn hour_set_full_iteration() {
     for h in Hour::iter() {
         assert!(set.get(h));
     }
+}
+
+// ── Months of other calendar systems ─────────────────────────────────
+
+#[test]
+fn month_num_bounds() {
+    assert_eq!(MonthNum::regular(0), None);
+    assert_eq!(MonthNum::leap(0), None);
+    assert!(MonthNum::regular(13).is_some());
+    assert_eq!(MonthNum::regular(14), None);
+    assert_eq!(MonthNum::regular(12).unwrap().to_gregorian(), Some(Month::Dec));
+    assert_eq!(MonthNum::regular(13).unwrap().to_gregorian(), None);
+    assert_eq!(MonthNum::leap(5).unwrap().to_gregorian(), None);
+}
+
+#[test]
+fn month_set_iterates_in_order_of_occurrence() {
+    let mut set = MonthSet::default();
+    let months = [
+        MonthNum::from(Month::Jan),
+        MonthNum::leap(1).unwrap(),
+        MonthNum::regular(5).unwrap(),
+        MonthNum::leap(5).unwrap(),
+        MonthNum::regular(6).unwrap(),
+        MonthNum::leap(13).unwrap(),
+    ];
+    for month in months.into_iter().rev() {
+        set.set(month);
+    }
+    assert!(set.iter().eq(months));
+    let names: Vec<_> = set.iter().map(|month| month.to_string()).collect();
+    assert_eq!(names, ["1", "1L", "5", "5L", "6", "13L"]);
 }

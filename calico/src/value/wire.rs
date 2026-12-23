@@ -73,6 +73,17 @@ pub(crate) fn parse_all<'t, T>(
 
 /// A type with a single wire format, usable as [`Wire`](crate::property::Wire).
 pub trait WireValue: Sized {
+    /// The name of the value type (RFC 5545 §3.3).
+    #[doc(hidden)]
+    const VALUE_TYPE: &'static str;
+
+    /// Returns `true` iff text which can be parsed also conforms to the grammar. These differ where
+    /// parsing is deliberately lenient.
+    #[doc(hidden)]
+    fn is_strict(_text: &str) -> bool {
+        true
+    }
+
     #[doc(hidden)]
     fn parse(input: &mut Folded<'_>) -> Result<Self, WireError>;
 
@@ -123,6 +134,12 @@ pub(super) fn write_list<T>(
 }
 
 impl<T: WireValue> WireValue for Vec<T> {
+    const VALUE_TYPE: &'static str = T::VALUE_TYPE;
+
+    fn is_strict(text: &str) -> bool {
+        text.split(',').all(T::is_strict)
+    }
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         comma_separated(T::parse)(input)
     }
@@ -153,6 +170,8 @@ pub(super) fn token<'t>(input: &mut Folded<'t>) -> PResult<Cow<'t, str>> {
 }
 
 impl<T: FromStr + Display> WireValue for Token<T, Box<Name>> {
+    const VALUE_TYPE: &'static str = "TEXT";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         let token = token(input)?;
         Ok(match token.parse() {
@@ -172,6 +191,8 @@ impl<T: FromStr + Display> WireValue for Token<T, Box<Name>> {
 macro_rules! closed_enums {
     ($($ty:ty),+) => {$(
         impl WireValue for $ty {
+            const VALUE_TYPE: &'static str = "TEXT";
+
             fn parse(input: &mut Folded<'_>) -> PResult<Self> {
                 let start = *input;
                 token(input)?
@@ -189,6 +210,8 @@ macro_rules! closed_enums {
 closed_enums!(Css3Color, Status, TimeTransparency);
 
 impl WireValue for Gregorian {
+    const VALUE_TYPE: &'static str = "TEXT";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         Caseless("GREGORIAN").value(Self).parse_next(input)
     }
@@ -199,6 +222,8 @@ impl WireValue for Gregorian {
 }
 
 impl WireValue for Version {
+    const VALUE_TYPE: &'static str = "TEXT";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         Caseless("2.0").value(Self::V2_0).parse_next(input)
     }
@@ -254,6 +279,8 @@ pub(super) fn sign(input: &mut Folded<'_>) -> Sign {
 }
 
 impl WireValue for Integer {
+    const VALUE_TYPE: &'static str = "INTEGER";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         let sign = sign(input) as i64;
         let magnitude: u32 = uint(input)?;
@@ -268,6 +295,8 @@ impl WireValue for Integer {
 }
 
 impl WireValue for PositiveInteger {
+    const VALUE_TYPE: &'static str = "INTEGER";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         NonZero::new(uint(input)?).ok_or(WireError::IMPOSSIBLE)
     }
@@ -278,6 +307,8 @@ impl WireValue for PositiveInteger {
 }
 
 impl WireValue for Priority {
+    const VALUE_TYPE: &'static str = "INTEGER";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         Ok(match uint::<u64>(input)? {
             0 => Self::Zero,
@@ -300,6 +331,8 @@ impl WireValue for Priority {
 }
 
 impl WireValue for Percent {
+    const VALUE_TYPE: &'static str = "INTEGER";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         Self::new(uint(input)?).ok_or(WireError::IMPOSSIBLE)
     }
@@ -327,6 +360,8 @@ fn float(input: &mut Folded<'_>) -> PResult<Float> {
 }
 
 impl WireValue for Geo {
+    const VALUE_TYPE: &'static str = "FLOAT";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         let lat = float(input)?;
         ';'.parse_next(input)?;
@@ -344,6 +379,8 @@ impl WireValue for Geo {
 }
 
 impl WireValue for StatusCode {
+    const VALUE_TYPE: &'static str = "TEXT";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         let class = StatusClass::from_u8(uint(input)?).ok_or(WireError::IMPOSSIBLE)?;
         '.'.parse_next(input)?;
@@ -403,6 +440,8 @@ fn write_date_time<M>(date_time: &DateTime<M>, out: &mut String) {
 }
 
 impl WireValue for Date {
+    const VALUE_TYPE: &'static str = "DATE";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         date(input)
     }
@@ -413,6 +452,8 @@ impl WireValue for Date {
 }
 
 impl WireValue for DateTime<Utc> {
+    const VALUE_TYPE: &'static str = "DATE-TIME";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         let DateTime { date, time, marker } = date_time(input)?;
         match marker {
@@ -432,6 +473,8 @@ impl WireValue for DateTime<Utc> {
 }
 
 impl WireValue for DateTime<TimeFormat> {
+    const VALUE_TYPE: &'static str = "DATE-TIME";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         date_time(input)
     }
@@ -445,6 +488,8 @@ impl WireValue for DateTime<TimeFormat> {
 }
 
 impl WireValue for DateTimeOrDate {
+    const VALUE_TYPE: &'static str = "DATE-TIME";
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         let date = date(input)?;
         if !eat(input, b'T') {
@@ -467,6 +512,12 @@ impl WireValue for DateTimeOrDate {
 }
 
 impl WireValue for UtcOffset {
+    const VALUE_TYPE: &'static str = "UTC-OFFSET";
+
+    fn is_strict(text: &str) -> bool {
+        !matches!(text, "-0000" | "-000000")
+    }
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         let sign = alt(('+'.value(Sign::Pos), '-'.value(Sign::Neg))).parse_next(input)?;
         let hour = component(input, Hour::new)?;
@@ -524,6 +575,15 @@ fn exact_duration(input: &mut Folded<'_>) -> PResult<ExactDuration> {
 }
 
 impl WireValue for Duration {
+    const VALUE_TYPE: &'static str = "DURATION";
+
+    fn is_strict(text: &str) -> bool {
+        let has = |unit| text.contains(unit);
+        let mixes_weeks = has('W') && (has('D') || has('T'));
+        let omits_minutes = has('H') && has('S') && !has('M');
+        !mixes_weeks && !omits_minutes
+    }
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         'P'.parse_next(input)?;
         if input.peek_token() == Some(b'T') {
@@ -578,6 +638,12 @@ impl WireValue for Duration {
 }
 
 impl WireValue for SignedDuration {
+    const VALUE_TYPE: &'static str = "DURATION";
+
+    fn is_strict(text: &str) -> bool {
+        Duration::is_strict(text)
+    }
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         Ok(Self {
             sign: sign(input),
@@ -607,6 +673,14 @@ pub(crate) fn period(input: &mut Folded<'_>) -> PResult<Period> {
 }
 
 impl WireValue for Period {
+    const VALUE_TYPE: &'static str = "PERIOD";
+
+    fn is_strict(text: &str) -> bool {
+        // The end is distinguished from a duration by the lack of any designators but 'T' and 'Z'.
+        text.split_once('/')
+            .is_none_or(|(_, end)| !end.contains('P') || Duration::is_strict(end))
+    }
+
     fn parse(input: &mut Folded<'_>) -> PResult<Self> {
         period(input)
     }
