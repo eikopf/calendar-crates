@@ -42,6 +42,8 @@ impl RRule {
     /// local to the time zone of `start`. In particular, they do not take into account that some
     /// may not exist because of changes to the offset of that time zone.
     ///
+    /// To convert the occurrences to a time zone, use [`occurrences_in`](Self::occurrences_in).
+    ///
     /// The iterator is infinite in principle if the rule has neither a COUNT nor an UNTIL part, but
     /// stops at the end of the year 9999.
     ///
@@ -601,13 +603,25 @@ fn start_of_weeks(week_start: Weekday) -> i64 {
 }
 
 impl Date {
+    /// The first representable date.
+    pub(crate) const MIN: Self = match Self::new(Year::MIN, Month::Jan, Day::D01) {
+        Ok(date) => date,
+        Err(_) => unreachable!(),
+    };
+
+    /// The last representable date.
+    pub(crate) const MAX: Self = match Self::new(Year::MAX, Month::Dec, Day::D31) {
+        Ok(date) => date,
+        Err(_) => unreachable!(),
+    };
+
     /// Returns the day of the week.
     pub fn weekday(self) -> Weekday {
         weekday_of(self.day_number())
     }
 
     /// Returns the number of days since January 1st of the year 0.
-    fn day_number(self) -> i64 {
+    pub(crate) fn day_number(self) -> i64 {
         let days_before: i64 = Month::iter()
             .take_while(|&month| month < self.month())
             .map(|month| Self::maximum_day(self.year(), month) as i64)
@@ -616,7 +630,7 @@ impl Date {
     }
 
     /// The inverse of [`day_number`](Self::day_number).
-    fn from_day_number(number: i64) -> Option<Self> {
+    pub(crate) fn from_day_number(number: i64) -> Option<Self> {
         // Every 400 years have the same number of days, so this is off by at most one.
         let mut year = (400 * number).div_euclid(DAYS_PER_CYCLE);
         if start_of_year(year) > number {

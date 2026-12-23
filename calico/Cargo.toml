@@ -11,6 +11,8 @@ edition = "2024"
 [features]
 ## Zero-copy parsing of `bytes::Bytes`.
 bytes = ["dep:bytes"]
+## Use of the time zones provided by `jiff`.
+jiff = ["calendar-types/jiff"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -25,4 +27,6 @@ thiserror = "2.0.18"
 winnow = "0.7.10"
 
 [dev-dependencies]
+calendar-types = { path = "../calendar-types", features = ["jiff"] }
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 proptest = { version = "1", default-features = false, features = ["std"] }

@@ -8,8 +8,16 @@ description = "Types shared by calendar formats, including dates, durations, and
 keywords = ["calendar", "icalendar", "jscalendar", "date", "rrule"]
 categories = ["date-and-time"]
 
+[features]
+## Use of the time zones provided by `jiff`.
+jiff = ["dep:jiff"]
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 dizzy.workspace = true
+jiff = { version = "1", default-features = false, features = ["alloc"], optional = true }
 language-tags = "0.3"
 strum.workspace = true
 thiserror = "2.0.18"
