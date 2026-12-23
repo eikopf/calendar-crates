@@ -1,0 +1,25 @@
+{
+  "@type": "Event",
+  "uid": "32859916-af7a-4599-82ed-32a4315b4fe7",
+  "updated": "2020-01-02T18:23:04Z",
+  "version": "2.0",
+  "relatedTo": {
+    "715ed4c5-3cf5-427f-927c-db40cdd63894": {
+      "relation": {
+        "first": true
+      }
+    }
+  },
+  "title": "Departmental meeting",
+  "start": "2025-03-05T15:00:00",
+  "timeZone": "Australia/Melbourne",
+  "duration": "PT1H",
+  "locations": {
+    "room": {
+      "name": "Room 202"
+    }
+  },
+  "recurrenceRule": {
+    "frequency": "weekly"
+  }
+}

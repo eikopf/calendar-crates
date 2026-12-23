@@ -1,0 +1,9 @@
+{
+  "@type": "Task",
+  "uid": "example",
+  "updated": "2020-01-02T18:23:04Z",
+  "title": "Buy groceries",
+  "due": "2020-01-19T18:00:00",
+  "timeZone": "Europe/Vienna",
+  "estimatedDuration": "PT1H"
+}

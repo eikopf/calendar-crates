@@ -1,0 +1,12 @@
+{
+  "@type": "Event",
+  "uid": "example",
+  "updated": "2020-01-02T18:23:04Z",
+  "version": "2.0",
+  "title": "Yoga",
+  "start": "2020-01-01T07:00:00",
+  "duration": "PT30M",
+  "recurrenceRule": {
+    "frequency": "daily"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "@type": "Event",
+  "uid": "715ed4c5-3cf5-427f-927c-db40cdd63894",
+  "updated": "2020-01-02T18:23:04Z",
+  "version": "2.0",
+  "relatedTo": {
+    "32859916-af7a-4599-82ed-32a4315b4fe7": {
+      "relation": {
+        "next": true
+      }
+    }
+  },
+  "title": "Departmental meeting",
+  "start": "2025-01-07T14:00:00",
+  "timeZone": "Australia/Melbourne",
+  "duration": "PT1H",
+  "locations": {
+    "room": {
+      "name": "Room 101"
+    }
+  },
+  "recurrenceRule": {
+    "frequency": "weekly",
+    "until": "2025-02-25T14:00:00"
+  }
+}
