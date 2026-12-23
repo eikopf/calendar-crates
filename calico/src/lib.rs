@@ -1,4 +1,5 @@
 #![doc = include_str!("../README.md")]
+#![warn(missing_docs)]
 
 mod codec;
 pub mod component;
@@ -8,9 +9,6 @@ mod fold;
 mod line;
 pub mod param;
 pub mod property;
-pub mod model;
-pub mod parser;
-pub mod serializer;
 pub mod value;
 mod view;
 
