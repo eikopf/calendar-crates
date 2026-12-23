@@ -1,5 +1,7 @@
 //! Evaluation of time zones.
 
+use std::collections::{HashMap, hash_map::Entry};
+
 use calendar_types::{
     time::{DateTime, DateTimeOrDate, Local, TimeFormat},
     zone::{CustomTimeZone, InvalidTimeZoneError, Observance},
@@ -9,6 +11,7 @@ use crate::{
     component::{Calendar, ComponentKind, Daylight, Standard, TimeZone},
     error::ReadError,
     property::{DtStart, ExDate, ManyIn, RDate, RRule, RequiredIn, TzId, TzOffsetFrom, TzOffsetTo},
+    series::at_midnight,
     value::{ExDateSeq, RDateSeq},
     view::{Reading, View},
 };
@@ -38,6 +41,22 @@ pub enum TimeZoneError {
 }
 
 impl<'t, 'a> View<'t, 'a, Calendar> {
+    /// Evaluates every time zone which the calendar defines, by their identifiers.
+    ///
+    /// Definitions which cannot be evaluated are omitted. The reason can be found by evaluating them
+    /// [individually](Self::time_zone).
+    pub fn time_zones(self) -> HashMap<String, CustomTimeZone> {
+        let mut zones = HashMap::new();
+        for zone in self.children::<TimeZone>() {
+            if let Ok(Some(id)) = zone.get::<TzId>()
+                && let Entry::Vacant(entry) = zones.entry(id.value.into_owned())
+                && let Ok(evaluated) = zone.evaluate()
+            {
+                entry.insert(evaluated);
+            }
+        }
+        zones
+    }
     /// Returns the definition of the time zone with the given identifier, as used in `TZID`
     /// parameters.
     pub fn time_zone(self, tz_id: &str) -> Option<View<'t, 'a, TimeZone>> {
@@ -133,7 +152,8 @@ where
 {
     let start = match required("DTSTART", view.get::<DtStart>())? {
         DateTimeOrDate::DateTime(start) => local("DTSTART", start)?,
-        DateTimeOrDate::Date(_) => return Err(TimeZoneError::NotLocal { name: "DTSTART" }),
+        // This is invalid, but occurs in practice, and there is only one plausible meaning.
+        DateTimeOrDate::Date(date) => at_midnight(date, Local),
     };
     let mut observance = Observance {
         start,

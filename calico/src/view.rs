@@ -39,7 +39,7 @@ impl<C> Clone for View<'_, '_, C> {
 
 impl<C> Copy for View<'_, '_, C> {}
 
-fn read<'t, 'a, P: PropertyKind, T>(
+pub(crate) fn read<'t, 'a, P: PropertyKind, T>(
     property: &'t Property<'a>,
     read: impl FnOnce(&'t Property<'a>) -> Result<T, ReadErrorKind>,
 ) -> Result<Reading<'t, 'a, T>, ReadError> {

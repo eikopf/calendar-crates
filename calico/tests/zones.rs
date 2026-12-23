@@ -271,6 +271,16 @@ fn times_before_the_first_observance_use_the_previous_offset() {
 }
 
 #[test]
+fn dates_refer_to_midnight() {
+    let zone = evaluate(
+        "BEGIN:STANDARD\nDTSTART;VALUE=DATE:20200101\nTZOFFSETFROM:+0400\nTZOFFSETTO:+0300\n\
+         END:STANDARD",
+    );
+    let transition = zone.unwrap().transitions().next().unwrap();
+    assert_eq!(show(transition.at()), "20191231T200000");
+}
+
+#[test]
 fn exceptions_are_omitted() {
     let zone = evaluate(
         "BEGIN:DAYLIGHT\nDTSTART:20200301T000000\nRDATE:20210301T000000,20220301T000000\n\
@@ -314,10 +324,6 @@ fn invalid_definitions() {
     );
     check(
         &standard("DTSTART:20200101T000000Z"),
-        "DTSTART is not a local time",
-    );
-    check(
-        &standard("DTSTART;VALUE=DATE:20200101"),
         "DTSTART is not a local time",
     );
 }

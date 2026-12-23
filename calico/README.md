@@ -129,11 +129,15 @@ be placed in any component are reported in `Document::skipped`.
 
 # Scope
 
-Recurrence rules can be expanded with `RRule::occurrences`, or `RRule::occurrences_in` given a time
-zone. Time zones are obtained by evaluating the `VTIMEZONE` components of the calendar, or from
-[`jiff`](https://docs.rs/jiff) if the `jiff` feature is enabled. `calico` does not decide between
-the two, i.e. it never compares a `TZID` with the names of the IANA time zone database. Nor does it
-yet combine recurrence rules with other properties such as `EXDATE`.
+`View::series` groups the components of a calendar which describe the same event, and
+`Series::instances` determines when it takes place. This accounts for recurrence rules, additional and
+excluded dates, and instances which are described by components of their own. Recurrence rules can
+also be expanded by themselves, though only in the Gregorian calendar.
+
+Time zones are provided by the caller, and are usually obtained by evaluating the `VTIMEZONE`
+components of the calendar with `View::time_zones`. Those of [`jiff`](https://docs.rs/jiff) can be used
+instead if the `jiff` feature is enabled. `calico` does not decide between the two, i.e. it never
+compares a `TZID` with the names of the IANA time zone database.
 
 Typed access is provided for the components and properties of
 
