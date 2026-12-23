@@ -13,6 +13,8 @@ pub mod value;
 mod view;
 
 pub use document::{Component, Document, SkipReason, SkippedLine};
-pub use error::{LineError, ReadError, ReadErrorKind, StructureError, StructureErrorKind};
+pub use error::{
+    LineError, ReadError, ReadErrorKind, ReservedNameError, StructureError, StructureErrorKind,
+};
 pub use line::{Param, Property};
 pub use view::{Reading, View, ViewMut};

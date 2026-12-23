@@ -1,6 +1,6 @@
 //! Error types.
 
-use std::{num::NonZeroUsize, str::Utf8Error};
+use std::{borrow::Cow, num::NonZeroUsize, str::Utf8Error};
 
 /// The reason a line is not a property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -12,6 +12,11 @@ pub enum LineError {
     #[error("line has no ':' separating its name from its value")]
     MissingColon,
 }
+
+/// A property was given the name `BEGIN` or `END`, which delimit components.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("BEGIN and END are not properties")]
+pub struct ReservedNameError;
 
 /// An error in the nesting of components.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -56,7 +61,7 @@ pub enum StructureErrorKind {
 #[error("{}invalid {name}: {kind}", self.location())]
 pub struct ReadError {
     /// The name of the property or parameter.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// The 1-based line number of the property, if it came from a source.
     pub source_line: Option<NonZeroUsize>,
     /// What went wrong.

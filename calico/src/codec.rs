@@ -88,26 +88,41 @@ mod sealed {
 pub(crate) fn write<P: PropertyKind>(value: &<P::Codec as Codec>::Value<'_>) -> Property<'static> {
     const {
         assert!(is_name(P::NAME), "invalid property name");
-        assert!(
-            !P::NAME.eq_ignore_ascii_case("BEGIN") && !P::NAME.eq_ignore_ascii_case("END"),
-            "BEGIN and END are not properties"
-        );
+        assert!(!is_reserved(P::NAME), "BEGIN and END are not properties");
     }
+    encode::<P::Codec>(P::NAME, P::EXPLICIT_VALUE_TYPE, value)
+}
+
+/// Returns `true` iff `name` delimits components, and so cannot be the name of a property.
+pub(crate) const fn is_reserved(name: &str) -> bool {
+    name.eq_ignore_ascii_case("BEGIN") || name.eq_ignore_ascii_case("END")
+}
+
+/// Builds a property from a name, which must be valid and not reserved, and a value.
+pub(crate) fn encode<C: Codec>(
+    name: &str,
+    explicit_value_type: Option<&'static str>,
+    value: &C::Value<'_>,
+) -> Property<'static> {
     let Encoded {
         value_type,
         mut params,
         value,
-    } = P::Codec::write(value);
-    if let Some(value_type) = value_type.or(P::EXPLICIT_VALUE_TYPE.map(Cow::Borrowed)) {
+    } = C::write(value);
+    if let Some(value_type) = value_type.or(explicit_value_type.map(Cow::Borrowed)) {
         params += &encode_param("VALUE", [value_type]);
     }
-    Property::from_encoded(P::NAME, &params, &value)
+    Property::from_encoded(name, &params, &value)
 }
 
 impl ReadError {
-    pub(crate) fn new(name: &'static str, property: &Property<'_>, kind: ReadErrorKind) -> Self {
+    pub(crate) fn new(
+        name: impl Into<Cow<'static, str>>,
+        property: &Property<'_>,
+        kind: ReadErrorKind,
+    ) -> Self {
         Self {
-            name,
+            name: name.into(),
             source_line: property.source_line(),
             kind,
         }

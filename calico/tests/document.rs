@@ -3,7 +3,8 @@
 use std::borrow::Cow;
 
 use calico::{
-    Component, Document, LineError, ReadErrorKind, SkipReason, StructureErrorKind,
+    Component, Document, LineError, Property, ReadErrorKind, ReservedNameError, SkipReason,
+    StructureErrorKind,
     component::{Alarm, Calendar, ComponentKind, Event, Todo},
     date,
     param::{
@@ -589,4 +590,63 @@ fn request_statuses_are_read_leniently() {
     assert_eq!(invalid.exception_data.as_deref(), Some("ATTENDEE:a;b"));
     let unknown = statuses.next().unwrap().unwrap_err();
     assert_eq!(unknown.kind, ReadErrorKind::Impossible);
+}
+
+// ============================================================================
+// Names known only at runtime
+// ============================================================================
+
+#[test]
+fn unknown_properties_can_be_read_as_any_type() {
+    let source = event_source("X-NOTE:a\\,b\\nc\r\nX-COUNT;VALUE=INTEGER:4\r\n");
+    let document = Document::parse(&source).unwrap();
+    let [note, count] = &document.components[0].properties[..] else {
+        panic!("expected two properties");
+    };
+    assert_eq!(note.read_as::<Text>().unwrap(), "a,b\nc");
+    assert_eq!(count.read_as::<Wire<value::Integer>>().unwrap(), 4);
+    assert_eq!(
+        note.read_as::<Wire<value::Integer>>()
+            .unwrap_err()
+            .to_string(),
+        "line 2: invalid X-NOTE: unexpected input at byte 0 of the value"
+    );
+}
+
+#[test]
+fn delimiters_are_not_properties() {
+    for name in ["BEGIN", "end"] {
+        let name = NameToken::new(name).unwrap();
+        let result = Property::new::<Text>(name, &"VEVENT".into());
+        assert_eq!(result, Err(ReservedNameError));
+    }
+}
+
+proptest! {
+    /// Properties and parameters can be created from any names and any text.
+    #[test]
+    fn dynamic_properties_round_trip(
+        name in "[A-Za-z0-9-]{1,90}",
+        param in "[A-Za-z0-9-]{1,90}",
+        value in any_text(),
+        values in vec(any_text(), 1..4),
+    ) {
+        prop_assume!(!["BEGIN", "END"].iter().any(|s| s.eq_ignore_ascii_case(&name)));
+        let normalize = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+
+        let (name, param) = (NameToken::new(&name).unwrap(), NameToken::new(&param).unwrap());
+        let mut property = Property::new::<Text>(name, &value.as_str().into()).unwrap();
+        property.set_param_values(param, values.iter().map(|v| v.as_str().into()));
+        let mut event = new_event();
+        event.properties.push(property);
+
+        let event = reparse(event);
+        let property = &event.properties[0];
+        prop_assert_eq!(property.name(), name.as_str());
+        prop_assert_eq!(property.read_as::<Text>().unwrap(), normalize(&value));
+        let read = property.params().next().unwrap();
+        prop_assert_eq!(read.name(), param.as_str());
+        let read: Vec<_> = read.values().map(Result::unwrap).collect();
+        prop_assert_eq!(read, values.iter().map(|v| normalize(v)).collect::<Vec<_>>());
+    }
 }

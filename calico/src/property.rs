@@ -15,6 +15,9 @@
 //!
 //! impl OnceIn<Event> for AltDesc {}
 //! ```
+//!
+//! If the name of a property is not known until runtime, use [`Property::new`](crate::Property::new)
+//! and [`Property::read_as`](crate::Property::read_as) instead.
 
 pub use crate::codec::{
     Codec, DateOrDateTime, ExDates, LenientCodec, RDates, RequestStatus as StatusReport,

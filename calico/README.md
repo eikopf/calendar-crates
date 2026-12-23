@@ -63,7 +63,8 @@ assert!(output.contains("DTSTAMP:yesterday\r\nDTSTART;VALUE=DATE:20260102\r\n"))
 
 Which properties may be read from which components is checked at compile time: `event.get::<P>()`
 requires `P` to occur at most once in a `VEVENT`, and `event.get_all::<P>()` requires that it may be
-repeated. Both properties and parameters can be defined outside of this crate.
+repeated. Both properties and parameters can be defined outside of this crate, and those whose names are only
+known at runtime can be created with `Property::new` and read with `Property::read_as`.
 
 # Leniency
 

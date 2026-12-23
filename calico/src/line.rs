@@ -3,9 +3,11 @@
 use std::{borrow::Cow, num::NonZeroUsize, str::Utf8Error};
 
 use crate::{
-    error::{LineError, ReadError},
+    codec::{self, Codec},
+    error::{LineError, ReadError, ReservedNameError},
     fold::{Folded, Tokens},
     param::{ParamCodec, ParamKind},
+    value::Name,
 };
 
 /// The longest permitted physical line, excluding its terminator (RFC 5545 §3.1).
@@ -131,6 +133,33 @@ impl<'a> Property<'a> {
         })
     }
 
+    /// Creates a property whose name need not be known at compile time.
+    ///
+    /// Where the name is known, prefer to describe the property with a
+    /// [`PropertyKind`](crate::property::PropertyKind) and to use [`ViewMut`](crate::ViewMut).
+    ///
+    /// ```
+    /// use calico::{Property, property::Text, value::Name};
+    ///
+    /// let name = Name::new("X-WR-CALNAME")?;
+    /// let property = Property::new::<Text>(name, &"Work, etc.".into())?;
+    /// assert_eq!(&*property.raw_value(), br"Work\, etc.");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// Properties which `calico` does not know are assumed by other software to be text. If the
+    /// value is anything else, then its type should be declared by setting the `VALUE` parameter
+    /// with [`Property::set_param_values`], unless the codec already does so.
+    pub fn new<C: Codec>(
+        name: &Name,
+        value: &C::Value<'_>,
+    ) -> Result<Property<'static>, ReservedNameError> {
+        match codec::is_reserved(name.as_str()) {
+            true => Err(ReservedNameError),
+            false => Ok(codec::encode::<C>(name.as_str(), None, value)),
+        }
+    }
+
     /// Builds a property from parts which are already encoded.
     pub(crate) fn from_encoded(name: &str, params: &str, value: &str) -> Property<'static> {
         debug_assert!(is_name(name));
@@ -163,6 +192,15 @@ impl<'a> Property<'a> {
         Folded(&self.line[self.value_start..])
     }
 
+    /// Interprets the value of this property using a codec of your choice.
+    ///
+    /// This is most useful for properties with no
+    /// [`PropertyKind`](crate::property::PropertyKind), since any such property can be read as
+    /// [`Text`](crate::property::Text).
+    pub fn read_as<C: Codec>(&self) -> Result<C::Value<'_>, ReadError> {
+        C::read(self).map_err(|kind| ReadError::new(self.name().into_owned(), self, kind))
+    }
+
     /// The 1-based line number of this property, or `None` if it did not come from a source.
     pub fn source_line(&self) -> Option<NonZeroUsize> {
         self.source_line
@@ -187,24 +225,38 @@ impl<'a> Property<'a> {
 
     /// Sets a parameter, replacing any previous occurrences.
     pub fn set_param<P: ParamKind>(&mut self, value: &ParamValueOf<'_, P>) -> &mut Self {
+        const { assert!(is_name(P::NAME), "invalid parameter name") }
+
         let param = encode_param(P::NAME, P::Codec::write(value));
-        self.replace_param::<P>(param.as_bytes());
+        self.replace_param(P::NAME, param.as_bytes());
+        self
+    }
+
+    /// Sets a parameter whose name need not be known at compile time, replacing any previous
+    /// occurrences. The values are quoted and escaped as necessary.
+    ///
+    /// Take care with `VALUE` and `ENCODING`, which must agree with the value of the property.
+    pub fn set_param_values<'v>(
+        &mut self,
+        name: &Name,
+        values: impl IntoIterator<Item = Cow<'v, str>>,
+    ) -> &mut Self {
+        let param = encode_param(name.as_str(), values);
+        self.replace_param(name.as_str(), param.as_bytes());
         self
     }
 
     /// Removes every occurrence of a parameter.
     pub fn remove_param<P: ParamKind>(&mut self) {
-        self.replace_param::<P>(b"");
+        self.replace_param(P::NAME, b"");
     }
 
-    fn replace_param<P: ParamKind>(&mut self, replacement: &[u8]) {
-        const { assert!(is_name(P::NAME), "invalid parameter name") }
-
+    fn replace_param(&mut self, param_name: &str, replacement: &[u8]) {
         let name = Folded(&self.line[..self.name_end]).unfold();
         let name_end = name.len();
         let mut line = Vec::with_capacity(self.line.len() + replacement.len());
         line.extend_from_slice(&name);
-        for param in self.params().filter(|param| !param.is_named(P::NAME)) {
+        for param in self.params().filter(|param| !param.is_named(param_name)) {
             let param = param.source.unfold();
             line.push(b';');
             line.extend_from_slice(&param);
