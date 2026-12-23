@@ -85,14 +85,23 @@ impl Uid {
 /// An error indicating that a string is not a valid URI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum InvalidUriError {
+    /// The string is empty.
     #[error("expected at least one character")]
     EmptyString,
+    /// The string has no colon, which must follow the scheme.
     #[error("missing colon after scheme")]
     MissingColon,
+    /// The scheme does not start with a letter.
     #[error("scheme must start with a letter")]
     SchemeStartsWithNonLetter,
+    /// The scheme contains a character which is not permitted.
     #[error("invalid character in scheme: {c}")]
-    InvalidSchemeChar { index: usize, c: char },
+    InvalidSchemeChar {
+        /// The position of the character in bytes.
+        index: usize,
+        /// The character.
+        c: char,
+    },
 }
 
 /// A URI string (RFC 3986).

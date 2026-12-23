@@ -5,6 +5,7 @@ resolver = "2"
 [workspace.package]
 repository = "https://github.com/eikopf/calendar-crates"
 license = "MIT"
+rust-version = "1.89"
 
 [workspace.dependencies]
 dizzy = "0.2.0"

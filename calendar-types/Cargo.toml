@@ -4,7 +4,8 @@ version = "0.2.0"
 edition = "2024"
 repository.workspace = true
 license.workspace = true
-description = "Types shared by calendar formats, including dates, durations, and recurrence rules"
+rust-version.workspace = true
+description = "Types shared by calendar formats, including dates, durations, recurrence rules, and time zones"
 keywords = ["calendar", "icalendar", "jscalendar", "date", "rrule"]
 categories = ["date-and-time"]
 

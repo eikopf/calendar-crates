@@ -679,9 +679,13 @@ pub enum ByRuleName {
 /// The values in the table on page 43 of RFC 5545.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByRuleBehavior {
+    /// The part removes some of the occurrences within each period.
     Limit,
+    /// The part adds occurrences within each period.
     Expand,
+    /// The part limits if `BYMONTHDAY` is present, and otherwise expands.
     Note1,
+    /// The part limits if `BYYEARDAY` or `BYMONTHDAY` is present, and otherwise expands.
     Note2,
 }
 

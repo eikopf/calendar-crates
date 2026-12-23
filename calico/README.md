@@ -63,8 +63,46 @@ assert!(output.contains("DTSTAMP:yesterday\r\nDTSTART;VALUE=DATE:20260102\r\n"))
 
 Which properties may be read from which components is checked at compile time: `event.get::<P>()`
 requires `P` to occur at most once in a `VEVENT`, and `event.get_all::<P>()` requires that it may be
-repeated. Both properties and parameters can be defined outside of this crate, and those whose names are only
-known at runtime can be created with `Property::new` and read with `Property::read_as`.
+repeated. Both properties and parameters can be defined outside of this crate, and those whose names
+are only known at runtime can be created with `Property::new` and read with `Property::read_as`.
+
+# When events take place
+
+`View::series` groups the components which describe the same event, and `Series::instances` iterates
+over the times at which it takes place. This accounts for recurrence rules, additional and excluded
+dates, and instances which have been changed individually.
+
+```rust
+use calico::{Document, InstanceTime, component::{Calendar, Event}};
+
+let source = b"BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:1
+DTSTART:20260105T090000Z
+DURATION:PT1H
+RRULE:FREQ=WEEKLY;COUNT=3
+EXDATE:20260112T090000Z
+END:VEVENT
+END:VCALENDAR
+";
+let document = Document::parse(source)?;
+let calendar = document.components[0].view::<Calendar>().unwrap();
+let zones = calendar.time_zones();
+
+for series in calendar.series::<Event>() {
+    let mut days = Vec::new();
+    for instance in series.instances(|tz_id| zones.get(tz_id))? {
+        // Times can also be entire days, or relative to the time zone of the observer.
+        if let InstanceTime::Absolute { utc, .. } = instance.start {
+            days.push(utc.date.to_string());
+        }
+    }
+    assert_eq!(days, ["2026-01-05", "2026-01-19"]);
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+See `examples/agenda.rs` for a complete program.
 
 # Leniency
 
@@ -87,13 +125,15 @@ What `calico` writes is always strict, although it does not alter properties whi
 
 # Validation
 
-Parsing succeeds for many documents which do not conform to the specifications. There are two ways to
-find out more:
+Parsing succeeds for many documents which do not conform to the specifications. There are three ways
+to find out more:
 
 - `Document::validate` returns every violation that it finds, with line numbers. This includes missing
   properties, unreadable or nonconforming values, and contradictions such as an event which ends
   before it starts. Rules which are merely recommended ("SHOULD") are distinguished from those which
   are mandatory ("MUST") by `Violation::level`.
+- `View::validate_message` does the same for the additional requirements of scheduling messages, such as
+  invitations and replies ([RFC 5546](https://www.rfc-editor.org/rfc/rfc5546)).
 - `View::check` only determines whether a component can be read, i.e. whether its required properties
   are present and every property known to `calico` has a readable value. If so, it returns a
   `CheckedView`, which is read in the same way but without the possibility of failure.
@@ -129,19 +169,16 @@ be placed in any component are reported in `Document::skipped`.
 
 # Scope
 
-`View::series` groups the components of a calendar which describe the same event, and
-`Series::instances` determines when it takes place. This accounts for recurrence rules, additional and
-excluded dates, and instances which are described by components of their own. Recurrence rules can
-also be expanded by themselves, though only in the Gregorian calendar.
-
 Time zones are provided by the caller, and are usually obtained by evaluating the `VTIMEZONE`
-components of the calendar with `View::time_zones`. Those of [`jiff`](https://docs.rs/jiff) can be used
-instead if the `jiff` feature is enabled. `calico` does not decide between the two, i.e. it never
+components of the calendar with `View::time_zones`. Those of [`jiff`](https://docs.rs/jiff) can be
+used instead if the `jiff` feature is enabled. `calico` does not decide between the two, i.e. it never
 compares a `TZID` with the names of the IANA time zone database.
 
-`Component::validate` and `Document::validate` check calendars against the specifications, and
-`View::validate_message` checks scheduling messages, such as invitations and replies. `calico` does not
-act on such messages, e.g. by applying a reply to the event it refers to.
+Recurrence rules can be read and written in any calendar system, but only be expanded in the
+Gregorian calendar.
+
+`calico` can check scheduling messages, but does not act on them, e.g. by applying a reply to the
+event it refers to.
 
 Typed access is provided for the components and properties of
 
@@ -152,5 +189,5 @@ Typed access is provided for the components and properties of
 
 [RFC 6868](https://www.rfc-editor.org/rfc/rfc6868) (parameter value encoding) is supported
 throughout, as are the calendar systems of recurrence rules from
-[RFC 7529](https://www.rfc-editor.org/rfc/rfc7529). Data from other extensions is preserved, and can be accessed by defining the relevant
-properties.
+[RFC 7529](https://www.rfc-editor.org/rfc/rfc7529). Data from other extensions is preserved, and can be
+accessed by defining the relevant properties.
