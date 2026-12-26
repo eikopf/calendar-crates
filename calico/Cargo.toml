@@ -6,7 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 keywords = ["icalendar", "ical", "ics", "calendar", "rfc5545"]
 categories = ["date-and-time", "encoding", "parser-implementations"]
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 
 [features]

@@ -8,5 +8,5 @@ license = "MIT"
 rust-version = "1.89"
 
 [workspace.dependencies]
-dizzy = "0.2.0"
+dizzy = "0.3.0"
 strum = { version = "0.27.2", features = ["derive", "phf"] }
