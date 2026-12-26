@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.2
+
+### Added
+
+- Conversions from references to `FormatType` into `Cow`.
+
+### Changed
+
+- Converting `&FormatTypeBuf` into `Cow` borrows the value, rather than cloning it.
+
+### Fixed
+
+- `dizzy` is updated to 0.3.0, since the earlier versions were yanked for being unsound. This crate did
+  not use the affected features.
+
 ## 0.6.1
 
 ### Added
